@@ -95,6 +95,10 @@ export const strings = {
     imageUnsupported: (name: string): string => `画像「${name}」は未対応形式です。`,
     imageFailed: (name: string): string => `画像「${name}」を読み込めませんでした。`,
   },
+  config: {
+    heading: "セッション設定",
+    failed: "設定を変更できませんでした",
+  },
   skills: {
     menu: "スキル",
     remove: "スキルを外す",

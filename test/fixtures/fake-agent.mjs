@@ -9,6 +9,7 @@ import * as acp from "@agentclientprotocol/sdk/experimental/v2/unstable";
 
 const args = new Set(process.argv.slice(2));
 const supportsSteering = !args.has("--no-steering");
+const supportsOptions = !args.has("--no-options");
 const forgetSessions = args.has("--no-session") || args.has("--forget");
 const statePath = process.env.FAKE_AGENT_STATE;
 const log = args.has("--log") ? (line) => process.stderr.write(`${line}\n`) : () => {};
@@ -21,7 +22,7 @@ const commands = [
 // A test can make every new process fail immediately by creating this file.
 if (process.env.FAKE_AGENT_CRASH_FILE && existsSync(process.env.FAKE_AGENT_CRASH_FILE)) process.exit(6);
 
-const emptyState = () => ({ sessions: [], history: [], prompts: {}, titles: {}, sessionCwds: {}, nextSession: 1, nextMessage: 1 });
+const emptyState = () => ({ sessions: [], history: [], prompts: {}, titles: {}, sessionCwds: {}, configs: {}, nextSession: 1, nextMessage: 1 });
 let state = emptyState();
 if (statePath && existsSync(statePath) && !forgetSessions) {
   try {
@@ -32,6 +33,86 @@ if (statePath && existsSync(statePath) && !forgetSessions) {
 }
 const save = () => {
   if (statePath && !forgetSessions) writeFileSync(statePath, JSON.stringify(state));
+};
+
+const defaultConfigValues = () => ({
+  mode: "agent",
+  collaboration_mode: "default",
+  model: "model-1",
+  reasoning_effort: "medium",
+  "fast-mode": false,
+});
+const configValues = (sessionId) => (state.configs[sessionId] ??= defaultConfigValues());
+const configValuesIn = (options) =>
+  options.flatMap((choice) => (Array.isArray(choice.options) ? choice.options : [choice]));
+const configOptionsFor = (sessionId) => {
+  const values = configValues(sessionId);
+  return [
+    {
+      configId: "mode",
+      name: "Mode",
+      description: "Approval and sandboxing preset for the session",
+      category: "mode",
+      type: "select",
+      currentValue: values.mode,
+      options: [
+        { value: "read-only", name: "Read only" },
+        { value: "agent", name: "Auto review" },
+        { value: "agent-full-access", name: "Full access" },
+      ],
+    },
+    {
+      configId: "collaboration_mode",
+      name: "Collaboration mode",
+      category: "collaboration_mode",
+      type: "select",
+      currentValue: values.collaboration_mode,
+      options: [
+        { value: "default", name: "Default" },
+        { value: "plan", name: "Plan", description: "Plan before making changes" },
+      ],
+    },
+    {
+      configId: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: values.model,
+      options: [
+        { groupId: "standard", name: "Standard", options: [{ value: "model-1", name: "Model 1" }] },
+        { groupId: "powerful", name: "Powerful", options: [{ value: "model-2", name: "Model 2" }] },
+      ],
+    },
+    {
+      configId: "reasoning_effort",
+      name: "Reasoning effort",
+      category: "thought_level",
+      type: "select",
+      currentValue: values.reasoning_effort,
+      options: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+      ],
+    },
+    {
+      configId: "fast-mode",
+      name: "Fast mode",
+      category: "speed",
+      type: "boolean",
+      currentValue: values["fast-mode"],
+    },
+  ];
+};
+const applyInitialConfigOptions = (sessionId, entries) => {
+  if (!Array.isArray(entries)) return;
+  const values = configValues(sessionId);
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object" || typeof entry.configId !== "string") continue;
+    if (!(entry.configId in values)) continue;
+    if (typeof entry.value !== typeof values[entry.configId]) continue;
+    values[entry.configId] = entry.value;
+  }
 };
 
 const app = acp.agent({ name: "fake-agent" });
@@ -51,7 +132,14 @@ const recordMessage = (message) => {
 
 app.onRequest(acp.methods.agent.initialize, () => ({
   protocolVersion: args.has("--v1") ? 1 : acp.PROTOCOL_VERSION,
-  capabilities: { session: { prompt: { embeddedContext: {}, image: {}, skill: { inline: {} } }, delete: {}, fork: {} } },
+  capabilities: {
+    session: {
+      prompt: { embeddedContext: {}, image: {}, skill: { inline: {} } },
+      ...(supportsOptions ? { options: {} } : {}),
+      delete: {},
+      fork: {},
+    },
+  },
   info: { name: "fake-agent", version: "0.0.1" },
   ...(supportsSteering ? { _meta: { steering: { supported: true } } } : {}),
 }));
@@ -66,8 +154,10 @@ app.onRequest(acp.methods.agent.session.new, async (ctx) => {
   state.sessions.push(sessionId);
   state.sessionCwds[sessionId] = ctx.params.cwd;
   currentSession = sessionId;
+  state.configs[sessionId] = defaultConfigValues();
+  applyInitialConfigOptions(sessionId, ctx.params.configOptions);
   save();
-  return { sessionId, configOptions: [], availableCommands: commands };
+  return { sessionId, configOptions: configOptionsFor(sessionId), availableCommands: commands };
 });
 
 app.onRequest(acp.methods.agent.session.list, (ctx) => {
@@ -112,13 +202,14 @@ app.onRequest(acp.methods.agent.session.fork, (ctx) => {
   const forkedId = `s${state.nextSession++}`;
   state.sessions.push(forkedId);
   state.sessionCwds[forkedId] = cwd;
+  state.configs[forkedId] = { ...configValues(sessionId) };
   state.titles[forkedId] = `${state.titles[sessionId] ?? "Session"} (fork)`;
   // Cursor announcements belong to the turns they precede; a fork recomputes them.
   for (const entry of copied.filter((entry) => entry.update.sessionUpdate !== "cursor_update")) {
     state.history.push({ ...entry, sessionId: forkedId });
   }
   save();
-  return { sessionId: forkedId, configOptions: [], availableCommands: commands };
+  return { sessionId: forkedId, configOptions: configOptionsFor(forkedId), availableCommands: commands };
 });
 
 app.onRequest(acp.methods.agent.session.resume, async (ctx) => {
@@ -127,6 +218,7 @@ app.onRequest(acp.methods.agent.session.resume, async (ctx) => {
     throw new acp.RequestError(-32002, "Session not found", { sessionId });
   }
   currentSession = sessionId;
+  applyInitialConfigOptions(sessionId, ctx.params.configOptions);
   if (replayFrom) {
     // Replay retained conversation history, then mark the end of the replay.
     for (const entry of state.history) {
@@ -139,7 +231,29 @@ app.onRequest(acp.methods.agent.session.resume, async (ctx) => {
   // Current-state synchronization: an idle snapshot after replay, before the response.
   running = false;
   await ctx.client.notify(acp.methods.client.session.update, { sessionId, update: { sessionUpdate: "state_update", state: "idle" } });
-  return { availableCommands: commands };
+  return { configOptions: configOptionsFor(sessionId), availableCommands: commands };
+});
+
+app.onRequest(acp.methods.agent.session.setConfigOption, (ctx) => {
+  const { sessionId, configId, type, value } = ctx.params;
+  if (!state.sessions.includes(sessionId)) {
+    throw new acp.RequestError(-32002, "Session not found", { sessionId });
+  }
+  const values = configValues(sessionId);
+  if (!(configId in values)) {
+    throw new acp.RequestError(-32602, "Unknown config option", { configId });
+  }
+  const expected = typeof values[configId] === "boolean" ? "boolean" : "id";
+  if (type !== expected || typeof value !== typeof values[configId]) {
+    throw new acp.RequestError(-32602, "Invalid config option value", { configId });
+  }
+  const option = configOptionsFor(sessionId).find((candidate) => candidate.configId === configId);
+  if (option?.type === "select" && !configValuesIn(option.options).some((candidate) => candidate.value === value)) {
+    throw new acp.RequestError(-32602, "Unknown config option value", { configId });
+  }
+  values[configId] = value;
+  save();
+  return { configOptions: configOptionsFor(sessionId) };
 });
 
 app.onNotification(acp.methods.agent.session.cancel, (ctx) => {
@@ -243,6 +357,12 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
       ],
     });
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "commands updated" } });
+  } else if (message === "config-update") {
+    const values = configValues(sessionId);
+    values.collaboration_mode = values.collaboration_mode === "plan" ? "default" : "plan";
+    save();
+    update({ sessionUpdate: "config_option_update", configOptions: configOptionsFor(sessionId) });
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `collaboration=${values.collaboration_mode}` } });
   } else {
     update({ sessionUpdate: "tool_call_update", toolCallId: "c1", title: "echo hi", kind: "execute", status: "in_progress" });
     update({ sessionUpdate: "tool_call_content_chunk", toolCallId: "c1", content: { type: "text", text: "hi" } });

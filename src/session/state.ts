@@ -109,6 +109,97 @@ export function skillLabel(command: SlashCommand): string {
   return command.name.startsWith("$") ? command.name : `$${command.name}`;
 }
 
+/** One value of a `select` config option. */
+export interface SessionConfigValue {
+  value: string;
+  name: string;
+  description?: string;
+}
+
+/** A labeled group of values inside a `select` config option. */
+export interface SessionConfigGroup {
+  groupId: string;
+  name: string;
+  options: SessionConfigValue[];
+}
+
+export type SessionConfigChoice = SessionConfigValue | SessionConfigGroup;
+
+/** A session configuration option advertised by the agent. */
+export interface SessionConfigOption {
+  configId: string;
+  name: string;
+  description?: string;
+  /** UX-only hint such as `mode`, `model`, `thought_level` or a custom value. */
+  category?: string;
+  /** `select` and `boolean` are the variants this client renders. */
+  type: string;
+  currentValue: string | boolean;
+  options: SessionConfigChoice[];
+  /** Original entry, kept so unknown fields survive state round-trips. */
+  raw: Record<string, unknown>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function toConfigValue(value: unknown): SessionConfigValue | undefined {
+  if (!isRecord(value) || typeof value.value !== "string" || typeof value.name !== "string") return undefined;
+  return {
+    value: value.value,
+    name: value.name,
+    ...(typeof value.description === "string" ? { description: value.description } : {}),
+  };
+}
+
+function toConfigChoice(value: unknown): SessionConfigChoice | undefined {
+  if (!isRecord(value)) return undefined;
+  if (Array.isArray(value.options)) {
+    if (typeof value.groupId !== "string" || typeof value.name !== "string") return undefined;
+    const options = value.options.flatMap((entry) => {
+      const option = toConfigValue(entry);
+      return option ? [option] : [];
+    });
+    return options.length > 0 ? { groupId: value.groupId, name: value.name, options } : undefined;
+  }
+  return toConfigValue(value);
+}
+
+/**
+ * Normalizes the `configOptions` array from a setup response or
+ * `config_option_update`. Invalid entries are dropped; unknown option types and
+ * extra fields are kept so another client can forward them.
+ */
+export function toSessionConfigOptions(value: unknown): SessionConfigOption[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  return value.flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry.configId !== "string" || entry.configId.length === 0) return [];
+    if (seen.has(entry.configId)) return [];
+    if (typeof entry.name !== "string" || typeof entry.type !== "string") return [];
+    const currentValue = entry.currentValue;
+    if (typeof currentValue !== "string" && typeof currentValue !== "boolean") return [];
+    const options = Array.isArray(entry.options)
+      ? entry.options.flatMap((choice) => {
+        const normalized = toConfigChoice(choice);
+        return normalized ? [normalized] : [];
+      })
+      : [];
+    seen.add(entry.configId);
+    return [{
+      configId: entry.configId,
+      name: entry.name,
+      ...(typeof entry.description === "string" ? { description: entry.description } : {}),
+      ...(typeof entry.category === "string" ? { category: entry.category } : {}),
+      type: entry.type,
+      currentValue,
+      options,
+      raw: entry,
+    }];
+  });
+}
+
 /** A position in the session where the agent allows `session/fork`. */
 export interface SessionCursor {
   cursorId: string;
@@ -150,6 +241,8 @@ export interface SessionState {
   cursors: Record<string, SessionCursor>;
   /** Slash commands and other entries from `availableCommands`. */
   commands: SlashCommand[];
+  /** Session configuration options such as mode, model and reasoning level. */
+  configOptions: SessionConfigOption[];
   /** Entities in first-seen order. An entity's timeline position never changes. */
   entities: SessionEntity[];
   foreground: ForegroundState;
@@ -169,7 +262,18 @@ export interface SessionState {
 }
 
 export function createSessionState(sessionId: string, cwd?: string): SessionState {
-  return { sessionId, ...(cwd ? { cwd } : {}), cursors: {}, commands: [], entities: [], foreground: "unknown", notices: [], terminals: {}, rev: 0 };
+  return {
+    sessionId,
+    ...(cwd ? { cwd } : {}),
+    cursors: {},
+    commands: [],
+    configOptions: [],
+    entities: [],
+    foreground: "unknown",
+    notices: [],
+    terminals: {},
+    rev: 0,
+  };
 }
 
 /** The fork cursor directly before `messageId`, if the agent offered one. */

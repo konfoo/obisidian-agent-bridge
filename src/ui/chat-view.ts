@@ -24,6 +24,7 @@ import {
   skillLabel,
   slashCommandsOf,
   textOf,
+  type SessionConfigOption,
   type SessionEntity,
   type SlashCommand,
 } from "../session/state";
@@ -162,6 +163,8 @@ export class AgentBridgeChatView extends ItemView {
   private inputsEl!: HTMLElement;
   private attachmentEl!: HTMLElement;
   private skillEl!: HTMLElement;
+  private configEl!: HTMLElement;
+  private configSignature = "";
   private imageInputEl!: HTMLInputElement;
   private commandMenuEl!: HTMLElement;
   private inputEl!: HTMLTextAreaElement;
@@ -347,6 +350,10 @@ export class AgentBridgeChatView extends ItemView {
     setIcon(this.queueButton, "list-plus");
     this.sendButton = row.createEl("button", { cls: "clickable-icon agent-bridge-send", attr: { "aria-label": strings.input.send } });
     setIcon(this.sendButton, "send");
+    this.configEl = composer.createDiv({
+      cls: "agent-bridge-config",
+      attr: { role: "group", "aria-label": strings.config.heading },
+    });
 
     this.registerDomEvent(this.inputEl, "keydown", (event) => this.onKeydown(event));
     this.registerDomEvent(this.inputEl, "input", () => this.onInput());
@@ -393,6 +400,7 @@ export class AgentBridgeChatView extends ItemView {
       this.selectedSkills = [];
       this.images = [];
       this.skillTrigger = undefined;
+      this.configSignature = "";
       this.hideCommandMenu();
       this.renderSkills();
       this.renderImages();
@@ -412,6 +420,7 @@ export class AgentBridgeChatView extends ItemView {
     this.renderPermission(snapshot);
     this.renderInputs(snapshot);
     this.renderComposer(snapshot);
+    this.renderConfigOptions(snapshot);
     this.updateCommandMenu();
     this.renderSkills();
     this.renderImages();
@@ -935,6 +944,86 @@ export class AgentBridgeChatView extends ItemView {
     this.sendButton.disabled = !ready;
     this.queueButton.disabled = !ready;
     this.inputEl.disabled = !ready && snapshot.phase !== "connecting";
+  }
+
+  private renderConfigOptions(snapshot: ChatSnapshot): void {
+    const session = snapshot.session;
+    const options = (session?.configOptions ?? []).filter(
+      (option) => option.type === "boolean" || (option.type === "select" && option.options.length > 0),
+    );
+    const signature = [
+      session?.sessionId ?? "",
+      snapshot.phase,
+      snapshot.configPending ?? "",
+      options
+        .map((option) => `${option.configId}:${option.type}:${String(option.currentValue)}:${option.options.length}`)
+        .join(","),
+    ].join("|");
+    if (signature === this.configSignature) return;
+    this.configSignature = signature;
+    this.configEl.empty();
+    this.configEl.toggleClass("is-visible", options.length > 0);
+    if (options.length === 0) return;
+
+    const disabled = snapshot.phase !== "ready" || snapshot.configPending !== undefined;
+    for (const option of options) {
+      const pending = snapshot.configPending === option.configId;
+      if (option.type === "boolean") {
+        const item = this.configEl.createEl("label", { cls: "agent-bridge-config-item" });
+        item.toggleClass("is-pending", pending);
+        if (option.description) setTooltip(item, option.description);
+        const input = item.createEl("input", { type: "checkbox" });
+        input.checked = option.currentValue === true;
+        input.disabled = disabled;
+        item.createSpan({ cls: "agent-bridge-config-label", text: option.name });
+        input.addEventListener("change", () => void this.changeConfigOption(option, input.checked));
+        continue;
+      }
+
+      const item = this.configEl.createDiv({ cls: "agent-bridge-config-item" });
+      item.toggleClass("is-pending", pending);
+      if (option.category) item.dataset.category = option.category;
+      if (option.description) setTooltip(item, option.description);
+      item.createSpan({ cls: "agent-bridge-config-label", text: option.name });
+      const select = item.createEl("select", {
+        cls: "agent-bridge-config-select",
+        attr: { "aria-label": option.name },
+      });
+      select.disabled = disabled;
+      let found = false;
+      for (const choice of option.options) {
+        if ("groupId" in choice) {
+          const group = select.createEl("optgroup", { attr: { label: choice.name } });
+          for (const value of choice.options) {
+            const rendered = group.createEl("option", { value: value.value, text: value.name });
+            if (value.value === option.currentValue) {
+              rendered.selected = true;
+              found = true;
+            }
+          }
+          continue;
+        }
+        const rendered = select.createEl("option", { value: choice.value, text: choice.name });
+        if (choice.value === option.currentValue) {
+          rendered.selected = true;
+          found = true;
+        }
+      }
+      if (!found && typeof option.currentValue === "string") {
+        select.createEl("option", { value: option.currentValue, text: option.currentValue }).selected = true;
+      }
+      select.addEventListener("change", () => void this.changeConfigOption(option, select.value));
+    }
+  }
+
+  private async changeConfigOption(option: SessionConfigOption, value: string | boolean): Promise<void> {
+    const controller = this.controller;
+    if (!controller) return;
+    const result = await controller.setConfigOption(option.configId, value);
+    if (result.ok) return;
+    new Notice(`${strings.config.failed}${result.error ? `: ${result.error}` : ""}`);
+    this.configSignature = "";
+    this.scheduleRender(controller.current);
   }
 
   private renderSkills(): void {

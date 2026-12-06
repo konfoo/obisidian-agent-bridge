@@ -111,6 +111,8 @@ export interface ChatSnapshot {
   reconnectAttempt: number;
   /** Child sessions the agent announced, with their transcripts. */
   subagents: SubagentView[];
+  /** Config option currently being changed, so the UI can disable selectors. */
+  configPending?: string;
   inputs: PendingInput[];
   /** Requests are answered one at a time, in arrival order. */
   permission?: PendingPermission;
@@ -341,6 +343,40 @@ export class ChatController {
     return true;
   }
 
+  /**
+   * Changes one config option for the current session. The agent answers with
+   * the complete list, which replaces the local state. Only one change runs at
+   * a time so responses cannot overtake each other.
+   */
+  async setConfigOption(configId: string, value: string | boolean): Promise<{ ok: boolean; error?: string }> {
+    const agent = this.agent;
+    const session = this.snapshot.session;
+    if (!agent || !session || this.snapshot.phase !== "ready") return { ok: false, error: "セッションがありません。" };
+    if (this.snapshot.configPending) return { ok: false, error: "設定を変更しています。" };
+
+    const option = session.configOptions.find((candidate) => candidate.configId === configId);
+    if (!option) return { ok: false, error: `設定 ${configId} はありません。` };
+    const type = option.type === "boolean" ? "boolean" : option.type === "select" ? "id" : undefined;
+    if (!type) return { ok: false, error: "この設定は変更できません。" };
+    if (type === "boolean" ? typeof value !== "boolean" : typeof value !== "string") {
+      return { ok: false, error: "設定の値が正しくありません。" };
+    }
+
+    this.patch({ configPending: configId });
+    try {
+      const configOptions = await agent.setConfigOption({ sessionId: session.sessionId, configId, type, value });
+      const current = this.snapshot.session;
+      if (current?.sessionId === session.sessionId) {
+        this.patch({ session: applySessionUpdate(current, { sessionUpdate: "config_option_update", configOptions }) });
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: describeError(error) };
+    } finally {
+      if (this.snapshot.configPending === configId) this.patch({ configPending: undefined });
+    }
+  }
+
   /** Deletes a session from the agent's history. */
   async deleteSession(sessionId: string): Promise<boolean> {
     const agent = this.agent;
@@ -357,7 +393,7 @@ export class ChatController {
     // The displayed conversation is gone; start a fresh one so the view stays usable.
     this.rejectPending();
     this.subagents.clear();
-    this.patch({ session: undefined, inputs: [], subagents: [], previousSessions: [], detail: undefined });
+    this.patch({ session: undefined, inputs: [], subagents: [], previousSessions: [], detail: undefined, configPending: undefined });
     await this.openSession();
     return true;
   }
@@ -534,7 +570,7 @@ export class ChatController {
     this.rejectPending();
     this.cancelAutoReconnect();
     const previous = this.snapshot.session;
-    this.patch({ session: undefined, inputs: [], previousSessions: [], detail: undefined });
+    this.patch({ session: undefined, inputs: [], previousSessions: [], detail: undefined, configPending: undefined });
     if (previous) await this.agent.closeSession(previous.sessionId);
     await this.openSession();
   }
@@ -594,13 +630,19 @@ export class ChatController {
     if (!agent) return false;
     this.replayCompleted = false;
     this.subagents.clear();
-    this.patch({ session: createSessionState(sessionId, cwd), subagents: [], replaying: true });
+    this.patch({ session: createSessionState(sessionId, cwd), subagents: [], replaying: true, configPending: undefined });
     try {
       const resumed = await agent.resumeSession({ sessionId, cwd, replay: true });
       if (!this.replayCompleted) throw new Error("履歴の再生が完了しませんでした。");
       const current = this.snapshot.session;
-      if (current) this.patch({ session: { ...current, commands: resumed.commands }, replaying: false });
-      else this.patch({ replaying: false });
+      if (current) {
+        this.patch({
+          session: { ...current, commands: resumed.commands, configOptions: resumed.configOptions },
+          replaying: false,
+        });
+      } else {
+        this.patch({ replaying: false });
+      }
       return true;
     } catch {
       this.patch({ replaying: false, ...(previous ? { session: previous } : { session: undefined }) });
@@ -613,8 +655,12 @@ export class ChatController {
     if (!agent) return;
     this.subagents.clear();
     try {
-      const { sessionId, commands } = await agent.newSession({ cwd: this.options.cwd, configOptions: this.options.configOptions });
-      this.patch({ session: { ...createSessionState(sessionId, this.options.cwd), commands }, subagents: [] });
+      const { sessionId, commands, configOptions } = await agent.newSession({ cwd: this.options.cwd, configOptions: this.options.configOptions });
+      this.patch({
+        session: { ...createSessionState(sessionId, this.options.cwd), commands, configOptions },
+        subagents: [],
+        configPending: undefined,
+      });
       this.options.onSessionChanged?.(sessionId, this.options.cwd);
     } catch (error) {
       // For example -32000 when the agent needs the user to sign in.

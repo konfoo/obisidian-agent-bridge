@@ -6,6 +6,7 @@ import {
   type SessionUpdate,
   type ToolCallEntity,
   toArray,
+  toSessionConfigOptions,
   toSlashCommands,
 } from "./state";
 
@@ -140,6 +141,14 @@ export function applySessionUpdate(state: SessionState, update: SessionUpdate): 
       return {
         ...state,
         commands: toSlashCommands(update.availableCommands),
+        rev: state.rev + 1,
+      };
+    }
+
+    case "config_option_update": {
+      return {
+        ...state,
+        configOptions: toSessionConfigOptions(update.configOptions),
         rev: state.rev + 1,
       };
     }

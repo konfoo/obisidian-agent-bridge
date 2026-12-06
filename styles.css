@@ -380,6 +380,53 @@
   margin-top: var(--size-2-2);
 }
 
+/* Session configuration selectors */
+
+.agent-bridge-config {
+  display: none;
+  flex-wrap: wrap;
+  gap: var(--size-2-2);
+  padding-top: var(--size-2-2);
+}
+
+.agent-bridge-config.is-visible {
+  display: flex;
+}
+
+.agent-bridge-config-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  max-width: 100%;
+  padding: var(--size-2-1) var(--size-2-3);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-xl);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-smaller);
+}
+
+.agent-bridge-config-item.is-pending {
+  opacity: 0.6;
+}
+
+.agent-bridge-config-label {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.agent-bridge-config-select {
+  max-width: 220px;
+  padding: 0 var(--size-4-3) 0 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  font-size: var(--font-ui-smaller);
+}
+
+.agent-bridge-config-item input[type="checkbox"] {
+  margin: 0;
+}
+
 .agent-bridge-banner.is-muted {
   background: var(--background-modifier-hover);
   color: var(--text-muted);

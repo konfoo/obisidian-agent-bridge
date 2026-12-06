@@ -1,6 +1,13 @@
 import { spawn } from "node:child_process";
 import * as acp from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import { toSlashCommands, type ContentBlock, type SessionUpdate, type SlashCommand } from "../session/state";
+import {
+  toSessionConfigOptions,
+  toSlashCommands,
+  type ContentBlock,
+  type SessionConfigOption,
+  type SessionUpdate,
+  type SlashCommand,
+} from "../session/state";
 import type { SpawnSpec } from "./command";
 import { resolveCommand } from "./command";
 
@@ -65,6 +72,8 @@ export interface InitializeInfo {
   skillSupported: boolean;
   /** Skill blocks may appear anywhere and more than once in a prompt. */
   skillInline: boolean;
+  /** The agent accepts initial config option values on session setup. */
+  supportsSessionOptions: boolean;
   /** The agent advertises session methods, so an existing session can be resumed. */
   supportsResume: boolean;
   /** The agent can list its sessions for a history view. */
@@ -88,10 +97,11 @@ export interface SessionPage {
   nextCursor?: string;
 }
 
-/** The session id and current command list returned by session setup. */
+/** The session id and current state returned by session setup. */
 export interface SessionSetup {
   sessionId: string;
   commands: SlashCommand[];
+  configOptions: SessionConfigOption[];
 }
 
 export interface AgentHandlers {
@@ -117,6 +127,13 @@ export interface AgentApi {
   deleteSession(sessionId: string): Promise<void>;
   /** Copies a session, optionally only the turns before a cursor. */
   forkSession(params: { sessionId: string; cwd: string; cursorId?: string }): Promise<SessionSetup>;
+  /** Changes one advertised config option and returns the complete new list. */
+  setConfigOption(params: {
+    sessionId: string;
+    configId: string;
+    type: "id" | "boolean";
+    value: string | boolean;
+  }): Promise<SessionConfigOption[]>;
   prompt(params: { sessionId: string; prompt: ContentBlock[]; idempotencyKey: string }): Promise<{ messageId: string }>;
   steer(params: { sessionId: string; prompt: ContentBlock[] }): Promise<{ outcome?: string; reason?: string }>;
   cancel(sessionId: string): Promise<void>;
@@ -276,9 +293,16 @@ export class AgentConnection implements AgentApi {
     });
 
     this.connection = this.app.connect(acp.ndJsonStream(toAgent, fromAgent));
+    // `session.configOptions.boolean` is a draft capability Codex uses to pick a
+    // boolean control for options such as fast mode. It is not in the SDK's
+    // stable client capability type yet, so the shape is widened here.
+    const clientCapabilities = {
+      elicitation: { form: {} },
+      session: { commands: { skill: {} }, configOptions: { boolean: {} } },
+    } as never;
     const result = await this.agent.request(acp.methods.agent.initialize, {
       protocolVersion: acp.PROTOCOL_VERSION,
-      capabilities: { elicitation: { form: {} }, session: { commands: { skill: {} } } },
+      capabilities: clientCapabilities,
       info: { name: this.clientInfo.name, version: this.clientInfo.version },
     });
 
@@ -306,6 +330,7 @@ export class AgentConnection implements AgentApi {
       imageSupported: prompt.image !== undefined && prompt.image !== null,
       skillSupported: prompt.skill !== undefined && prompt.skill !== null,
       skillInline: skill.inline !== undefined && skill.inline !== null,
+      supportsSessionOptions: session.options !== undefined && session.options !== null,
       // `capabilities.session` present means the baseline session methods, including resume and list.
       supportsResume: capabilities.session !== undefined && capabilities.session !== null,
       supportsSessionList: capabilities.session !== undefined && capabilities.session !== null,
@@ -327,12 +352,21 @@ export class AgentConnection implements AgentApi {
   }
 
   async newSession(params: { cwd: string; configOptions?: Record<string, string> }): Promise<SessionSetup> {
-    const configOptions = Object.entries(params.configOptions ?? {}).map(([configId, value]) => ({ configId, type: "id" as const, value }));
+    // Initial values are an unstable ACP v2 extension. Only send them when the
+    // agent advertises `session.options`; otherwise the session starts with the
+    // agent's defaults and the user can change them afterwards.
+    const initialConfigOptions = this.info?.supportsSessionOptions
+      ? Object.entries(params.configOptions ?? {}).map(([configId, value]) => ({ configId, type: "id" as const, value }))
+      : [];
     const result = await this.agent.request(acp.methods.agent.session.new, {
       cwd: params.cwd,
-      ...(configOptions.length ? { configOptions } : {}),
+      ...(initialConfigOptions.length ? { configOptions: initialConfigOptions } : {}),
     });
-    return { sessionId: result.sessionId, commands: toSlashCommands(result.availableCommands) };
+    return {
+      sessionId: result.sessionId,
+      commands: toSlashCommands(result.availableCommands),
+      configOptions: toSessionConfigOptions(result.configOptions),
+    };
   }
 
   async resumeSession(params: { sessionId: string; cwd: string; replay: boolean }): Promise<SessionSetup> {
@@ -345,6 +379,7 @@ export class AgentConnection implements AgentApi {
     return {
       sessionId: params.sessionId,
       commands: toSlashCommands((result as { availableCommands?: unknown }).availableCommands),
+      configOptions: toSessionConfigOptions((result as { configOptions?: unknown }).configOptions),
     };
   }
 
@@ -380,9 +415,23 @@ export class AgentConnection implements AgentApi {
       cwd: params.cwd,
       ...(params.cursorId ? { cursorId: params.cursorId } : {}),
     } as never);
-    const response = result as unknown as { sessionId?: string; availableCommands?: unknown };
+    const response = result as unknown as { sessionId?: string; availableCommands?: unknown; configOptions?: unknown };
     if (!response.sessionId) throw new Error("The agent did not return the forked session.");
-    return { sessionId: response.sessionId, commands: toSlashCommands(response.availableCommands) };
+    return {
+      sessionId: response.sessionId,
+      commands: toSlashCommands(response.availableCommands),
+      configOptions: toSessionConfigOptions(response.configOptions),
+    };
+  }
+
+  async setConfigOption(params: {
+    sessionId: string;
+    configId: string;
+    type: "id" | "boolean";
+    value: string | boolean;
+  }): Promise<SessionConfigOption[]> {
+    const result = await this.agent.request(acp.methods.agent.session.setConfigOption, params as never);
+    return toSessionConfigOptions((result as { configOptions?: unknown }).configOptions);
   }
 
   async prompt(params: { sessionId: string; prompt: ContentBlock[]; idempotencyKey: string }): Promise<{ messageId: string }> {

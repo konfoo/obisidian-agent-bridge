@@ -121,6 +121,31 @@ describe("slash commands", () => {
   });
 });
 
+describe("config options", () => {
+  it("replaces the complete list on config_option_update", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("config_option_update", {
+      configOptions: [
+        { configId: "mode", name: "Mode", category: "mode", type: "select", currentValue: "agent", options: [{ value: "agent", name: "Auto review" }] },
+        { configId: "fast-mode", name: "Fast mode", category: "speed", type: "boolean", currentValue: false },
+        { configId: "_future", name: "Future", type: "_custom", currentValue: "x" },
+      ],
+    }));
+    expect(state.configOptions.map((option) => option.configId)).toEqual(["mode", "fast-mode", "_future"]);
+    expect(state.configOptions[0]?.currentValue).toBe("agent");
+
+    state = applySessionUpdate(state, chunk("config_option_update", {
+      configOptions: [
+        { configId: "model", name: "Model", category: "model", type: "select", currentValue: "m2", options: [{ value: "m2", name: "Model 2" }] },
+      ],
+    }));
+    expect(state.configOptions.map((option) => option.configId)).toEqual(["model"]);
+    expect(state.configOptions[0]?.currentValue).toBe("m2");
+    // Config updates are session state, not transcript entities.
+    expect(state.entities).toHaveLength(0);
+  });
+});
+
 describe("skills", () => {
   it("finds skill entries and keeps Codex's $-prefixed commands as skills", () => {
     const state = createSessionState("s1");
