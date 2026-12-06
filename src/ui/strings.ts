@@ -136,6 +136,13 @@ export const strings = {
   history: {
     heading: "会話の履歴",
     untitled: "無題のセッション",
+    searchPlaceholder: "タイトル・フォルダーを検索",
+    searchEmpty: "該当する履歴がありません。",
+    searchLoadedOnly: "読み込み済みの履歴から検索しています。未読み込みの履歴があります。",
+    loadAll: "残りをすべて読み込む",
+    loadingAll: "読み込み中…",
+    loadAllLimit: "上限まで読み込みました。Obsidian の検索も併用してください。",
+    results: (count: number): string => `${count}件`,
     open: "開く",
     current: "表示中",
     empty: "履歴がありません。",

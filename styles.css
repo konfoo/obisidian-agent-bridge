@@ -672,6 +672,11 @@
 
 /* Session history */
 
+.agent-bridge-history-search {
+  width: 100%;
+  margin-bottom: var(--size-2-2);
+}
+
 .agent-bridge-history {
   max-height: 50vh;
   overflow: auto;
@@ -690,8 +695,23 @@
 
 .agent-bridge-history-footer {
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--size-2-2);
   margin-top: var(--size-2-2);
+}
+
+.agent-bridge-history-count,
+.agent-bridge-history-hint {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  text-align: center;
+}
+
+.agent-bridge-history-error {
+  color: var(--text-error);
+  font-size: var(--font-ui-smaller);
+  text-align: center;
 }
 
 .agent-bridge-confirm-message {

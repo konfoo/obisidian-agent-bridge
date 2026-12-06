@@ -1,6 +1,7 @@
-import { App, Modal, Notice, Setting, moment } from "obsidian";
+import { App, Modal, Notice, SearchComponent, Setting, moment, setTooltip } from "obsidian";
 import type { SessionPage, SessionSummary } from "../acp/connection";
 import type { ElicitationFormRequest, ElicitationProperty, ElicitationResponse } from "../acp/connection";
+import { filterSessionsByQuery } from "./history-search";
 import { strings } from "./strings";
 
 type FieldValue = string | number | boolean | string[];
@@ -186,6 +187,11 @@ export class SessionHistoryModal extends Modal {
   private sessions: SessionSummary[] = [];
   private cursor?: string;
   private loading = false;
+  private loadingAll = false;
+  private loadAllError?: string;
+  private limitReached = false;
+  private query = "";
+  private searchTimer?: number;
   private errorText?: string;
   private listEl?: HTMLElement;
   private footerEl?: HTMLElement;
@@ -200,6 +206,17 @@ export class SessionHistoryModal extends Modal {
   override onOpen(): void {
     this.setTitle(strings.history.heading);
     const { contentEl } = this;
+    const search = new SearchComponent(contentEl);
+    search.setPlaceholder(strings.history.searchPlaceholder);
+    search.inputEl.addClass("agent-bridge-history-search");
+    search.onChange((value) => {
+      this.query = value;
+      if (this.searchTimer) window.clearTimeout(this.searchTimer);
+      this.searchTimer = window.setTimeout(() => {
+        this.searchTimer = undefined;
+        this.render();
+      }, 120);
+    });
     new Setting(contentEl)
       .setName(strings.history.allDirectories)
       .addToggle((toggle) =>
@@ -214,6 +231,11 @@ export class SessionHistoryModal extends Modal {
     void this.load(true);
   }
 
+  override onClose(): void {
+    if (this.searchTimer) window.clearTimeout(this.searchTimer);
+    this.searchTimer = undefined;
+  }
+
   private async load(reset: boolean): Promise<void> {
     if (this.loading) return;
     this.loading = true;
@@ -221,6 +243,8 @@ export class SessionHistoryModal extends Modal {
     if (reset) {
       this.sessions = [];
       this.cursor = undefined;
+      this.limitReached = false;
+      this.loadAllError = undefined;
     }
     this.render();
     try {
@@ -228,12 +252,50 @@ export class SessionHistoryModal extends Modal {
         ...(this.allDirectories ? {} : { cwd: this.deps.cwd }),
         ...(this.cursor ? { cursor: this.cursor } : {}),
       });
-      this.sessions = [...this.sessions, ...page.sessions];
+      this.appendSessions(page.sessions);
       this.cursor = page.nextCursor;
     } catch (error) {
       this.errorText = `${strings.history.failed} ${String(error)}`;
     } finally {
       this.loading = false;
+      this.render();
+    }
+  }
+
+  private appendSessions(sessions: SessionSummary[]): number {
+    const known = new Set(this.sessions.map((session) => session.sessionId));
+    let added = 0;
+    for (const session of sessions) {
+      if (known.has(session.sessionId)) continue;
+      known.add(session.sessionId);
+      this.sessions.push(session);
+      added += 1;
+    }
+    return added;
+  }
+
+  private async loadAll(): Promise<void> {
+    if (this.loading || this.loadingAll || !this.cursor) return;
+    this.loadingAll = true;
+    this.loadAllError = undefined;
+    this.render();
+    const startCount = this.sessions.length;
+    try {
+      while (this.cursor && this.sessions.length < startCount + 500) {
+        const cursor = this.cursor;
+        const page = await this.deps.list({
+          ...(this.allDirectories ? {} : { cwd: this.deps.cwd }),
+          cursor,
+        });
+        const added = this.appendSessions(page.sessions);
+        this.cursor = page.nextCursor;
+        if (added === 0 && page.nextCursor === cursor) break;
+      }
+      this.limitReached = Boolean(this.cursor);
+    } catch (error) {
+      this.loadAllError = `${strings.history.failed} ${String(error)}`;
+    } finally {
+      this.loadingAll = false;
       this.render();
     }
   }
@@ -260,33 +322,59 @@ export class SessionHistoryModal extends Modal {
       return;
     }
 
-    for (const session of this.sessions) {
-      const current = session.sessionId === this.deps.currentSessionId();
-      const title = session.title?.trim() || strings.history.untitled;
-      const updated = session.updatedAt ? relativeTime(session.updatedAt) : "";
-      const folder = session.cwd.split(/[\\/]/).filter(Boolean).pop() ?? session.cwd;
-      const setting = new Setting(listEl).setName(title).setDesc([folder, updated].filter(Boolean).join(" · "));
-      if (this.deps.canFork) {
-        setting.addExtraButton((button) =>
-          button.setIcon("git-branch").setTooltip(strings.history.fork).onClick(() => this.forkSession(session)),
-        );
-      }
-      if (this.deps.canDelete) {
-        setting.addExtraButton((button) =>
-          button.setIcon("trash-2").setTooltip(strings.history.delete).onClick(() => this.deleteSession(session)),
-        );
-      }
-      if (current) setting.addButton((button) => button.setButtonText(strings.history.current).setDisabled(true));
-      else {
-        setting.addButton((button) =>
-          button.setButtonText(strings.history.open).onClick(() => this.openSession(session)),
-        );
+    const hasQuery = this.query.trim().length > 0;
+    const filtered = filterSessionsByQuery(this.sessions, this.query, strings.history.untitled);
+    if (hasQuery && filtered.length === 0) {
+      listEl.createDiv({ cls: "agent-bridge-history-empty", text: strings.history.searchEmpty });
+    } else {
+      for (const session of filtered) {
+        const current = session.sessionId === this.deps.currentSessionId();
+        const title = session.title?.trim() || strings.history.untitled;
+        const updated = session.updatedAt ? relativeTime(session.updatedAt) : "";
+        const folder = session.cwd.split(/[\\/]/).filter(Boolean).pop() ?? session.cwd;
+        const setting = new Setting(listEl).setName(title).setDesc([folder, updated].filter(Boolean).join(" · "));
+        setTooltip(setting.settingEl, session.cwd);
+        if (this.deps.canFork) {
+          setting.addExtraButton((button) =>
+            button.setIcon("git-branch").setTooltip(strings.history.fork).onClick(() => this.forkSession(session)),
+          );
+        }
+        if (this.deps.canDelete) {
+          setting.addExtraButton((button) =>
+            button.setIcon("trash-2").setTooltip(strings.history.delete).onClick(() => this.deleteSession(session)),
+          );
+        }
+        if (current) setting.addButton((button) => button.setButtonText(strings.history.current).setDisabled(true));
+        else {
+          setting.addButton((button) =>
+            button.setButtonText(strings.history.open).onClick(() => this.openSession(session)),
+          );
+        }
       }
     }
 
+    if (hasQuery) {
+      footerEl.createDiv({ cls: "agent-bridge-history-count", text: strings.history.results(filtered.length) });
+    }
+    if (this.loadAllError) {
+      footerEl.createDiv({ cls: "agent-bridge-history-error", text: this.loadAllError });
+    }
     if (this.cursor) {
-      const more = footerEl.createEl("button", { cls: "agent-bridge-button", text: strings.history.loadMore });
-      more.addEventListener("click", () => void this.load(false));
+      if (hasQuery) {
+        footerEl.createDiv({
+          cls: "agent-bridge-history-hint",
+          text: this.limitReached ? strings.history.loadAllLimit : strings.history.searchLoadedOnly,
+        });
+        const all = footerEl.createEl("button", {
+          cls: "agent-bridge-button",
+          text: this.loadingAll ? strings.history.loadingAll : strings.history.loadAll,
+        });
+        all.disabled = this.loadingAll;
+        all.addEventListener("click", () => void this.loadAll());
+      } else {
+        const more = footerEl.createEl("button", { cls: "agent-bridge-button", text: strings.history.loadMore });
+        more.addEventListener("click", () => void this.load(false));
+      }
     }
   }
 
