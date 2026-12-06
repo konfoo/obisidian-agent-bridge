@@ -75,6 +75,9 @@ export const strings = {
     lost: "以前の会話",
     resend: "再送",
     discard: "取り消す",
+    autoPending: (attempt: number): string => `${attempt}回目の自動再接続を待っています…`,
+    autoExhausted: "自動再接続を中止しました。手動で再接続できます。",
+    stopAuto: "自動再接続を中止",
     unconfirmed: "接続が切れる前に送った指示が届いたか確認できません。再送すると、届いていた場合は同じ内容が二重に送られる可能性があります。",
   },
   apps: {

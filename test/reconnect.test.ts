@@ -1,18 +1,19 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { AgentConnection, type AgentHandlers } from "../src/acp/connection";
-import { ChatController, type ChatSnapshot } from "../src/chat/controller";
+import { ChatController, type AutoReconnectOptions, type ChatSnapshot } from "../src/chat/controller";
 
 const FAKE_AGENT = join(fileURLToPath(new URL(".", import.meta.url)), "fixtures", "fake-agent.mjs");
 
-function harness(statePath: string, agentArgs: string[] = []): ChatController {
+function harness(statePath: string, agentArgs: string[] = [], autoReconnect: Partial<AutoReconnectOptions> = { enabled: false }): ChatController {
   let counter = 0;
   return new ChatController({
     cwd: "/tmp",
     newId: () => `key-${++counter}`,
+    autoReconnect,
     createAgent: (handlers: AgentHandlers) =>
       new AgentConnection(
         {
@@ -133,4 +134,60 @@ describe("reconnecting to an agent", () => {
       controller.dispose();
     }
   });
+});
+
+describe("automatic reconnect", () => {
+  it("reattaches without user action and restores the session", async () => {
+    const statePath = join(mkdtempSync(join(tmpdir(), "agent-bridge-")), "state.json");
+    const controller = harness(statePath, [], { enabled: true, maxAttempts: 3, initialDelayMs: 20, maxDelayMs: 40 });
+    try {
+      await controller.start();
+      void controller.send("crash").catch(() => undefined);
+      await waitFor(() => controller.current, (snapshot) => snapshot.phase === "error");
+      expect(controller.current.autoReconnectPending).toBe(true);
+
+      const restored = await waitFor(
+        () => controller.current,
+        (snapshot) => snapshot.phase === "ready" && snapshot.session?.foreground === "idle",
+        15000,
+      );
+      expect(restored.session?.sessionId).toBe("s1");
+      expect(restored.autoReconnectPending).toBe(false);
+      expect(restored.reconnectAttempt).toBe(0);
+      expect(messages(restored)).toEqual(["user_message:crash"]);
+    } finally {
+      controller.dispose();
+    }
+  }, 20000);
+
+  it("stops after the configured number of attempts", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "agent-bridge-"));
+    const statePath = join(dir, "state.json");
+    const crashFile = join(dir, "crash-on-start");
+    const controller = new ChatController({
+      cwd: "/tmp",
+      newId: () => `key-${Math.random()}`,
+      autoReconnect: { enabled: true, maxAttempts: 2, initialDelayMs: 10, maxDelayMs: 20 },
+      createAgent: (handlers: AgentHandlers) =>
+        new AgentConnection(
+          { command: process.execPath, args: [FAKE_AGENT], env: { ...process.env, FAKE_AGENT_STATE: statePath, FAKE_AGENT_CRASH_FILE: crashFile } },
+          handlers,
+          { name: "agent-bridge-test", version: "0.0.0" },
+        ),
+    });
+    try {
+      await controller.start();
+      // From now on every new agent process exits before initializing.
+      writeFileSync(crashFile, "1");
+      void controller.send("crash").catch(() => undefined);
+      await waitFor(() => controller.current, (snapshot) => snapshot.phase === "error");
+
+      const exhausted = await waitFor(() => controller.current, (snapshot) => snapshot.autoReconnectExhausted, 15000);
+      expect(exhausted.autoReconnectPending).toBe(false);
+      expect(exhausted.reconnectAttempt).toBe(2);
+      expect(exhausted.phase).toBe("error");
+    } finally {
+      controller.dispose();
+    }
+  }, 20000);
 });

@@ -63,6 +63,12 @@ export interface ChatSnapshot {
   session?: SessionState;
   /** Transcripts of sessions that could not be resumed, kept for reference. */
   previousSessions: SessionState[];
+  /** An automatic reconnect is scheduled. */
+  autoReconnectPending: boolean;
+  /** Automatic attempts are used up; only a manual reconnect remains. */
+  autoReconnectExhausted: boolean;
+  /** Automatic reconnect attempts made since the last success. */
+  reconnectAttempt: number;
   /** Sessions the agent announced for subagents, kept for later display. */
   childSessions: SessionState[];
   inputs: PendingInput[];
@@ -84,6 +90,14 @@ export function isForegroundActive(session: SessionState | undefined): boolean {
   return session?.foreground === "running" || session?.foreground === "requires_action";
 }
 
+export interface AutoReconnectOptions {
+  enabled: boolean;
+  /** Total automatic attempts before giving up and waiting for the user. */
+  maxAttempts: number;
+  initialDelayMs: number;
+  maxDelayMs: number;
+}
+
 export interface ChatControllerOptions {
   createAgent(handlers: AgentHandlers): AgentApi;
   cwd: string;
@@ -94,6 +108,8 @@ export interface ChatControllerOptions {
   onDispose?: () => void;
   /** MCP servers the agent reaches through this conversation. */
   mcp?: McpBridge;
+  /** Retries a lost connection automatically with exponential backoff. */
+  autoReconnect?: Partial<AutoReconnectOptions>;
 }
 
 /**
@@ -112,10 +128,16 @@ export class ChatController {
     replaying: false,
     childSessions: [],
     previousSessions: [],
+    autoReconnectPending: false,
+    autoReconnectExhausted: false,
+    reconnectAttempt: 0,
     inputs: [],
   };
   private reconnecting = false;
   private replayCompleted = false;
+  private reconnectTimer?: ReturnType<typeof setTimeout>;
+  private reconnectAttempt = 0;
+  private readonly autoReconnect: AutoReconnectOptions;
   private agent?: AgentApi;
   private readonly children = new Map<string, SessionState>();
   private readonly listeners = new Set<(snapshot: ChatSnapshot) => void>();
@@ -130,6 +152,13 @@ export class ChatController {
 
   constructor(private readonly options: ChatControllerOptions) {
     this.newId = options.newId ?? (() => crypto.randomUUID());
+    this.autoReconnect = {
+      enabled: false,
+      maxAttempts: 6,
+      initialDelayMs: 1000,
+      maxDelayMs: 30_000,
+      ...options.autoReconnect,
+    };
   }
 
   get current(): ChatSnapshot {
@@ -145,8 +174,12 @@ export class ChatController {
    * the current session, replaying its history. When the agent cannot resume
    * the session, a new session starts and the old transcript is kept aside.
    */
-  async reconnect(): Promise<void> {
+  async reconnect(options: { manual?: boolean } = {}): Promise<void> {
     if (this.disposed || this.reconnecting) return;
+    if (options.manual) {
+      this.cancelAutoReconnect();
+      this.patch({ autoReconnectExhausted: false });
+    }
     const previous = this.snapshot.session;
     if (!previous) {
       this.agent?.dispose();
@@ -181,14 +214,16 @@ export class ChatController {
           await agent.resumeSession({ sessionId: previous.sessionId, cwd: this.options.cwd, replay: true });
           if (!this.replayCompleted) throw new Error("エージェントが履歴の再生を完了しませんでした。");
           // Unconfirmed inputs surface in the view as a resend/discard prompt.
-          this.patch({ phase: "ready", replaying: false, detail: undefined });
+          this.reconnectAttempt = 0;
+          this.patch({ phase: "ready", replaying: false, detail: undefined, autoReconnectPending: false, autoReconnectExhausted: false, reconnectAttempt: 0 });
           if (this.snapshot.session?.foreground === "idle") void this.flushQueue();
           return;
         } catch (error) {
           this.patch({ previousSessions: [...this.snapshot.previousSessions, previous], session: undefined, replaying: false });
           this.markUnconfirmedLost();
           await this.openSession();
-          this.patch({ phase: "ready", detail: `以前の会話を復元できませんでした（${describeError(error)}）。新しい会話を開始しました。` });
+          this.reconnectAttempt = 0;
+          this.patch({ phase: "ready", detail: `以前の会話を復元できませんでした（${describeError(error)}）。新しい会話を開始しました。`, autoReconnectPending: false, autoReconnectExhausted: false, reconnectAttempt: 0 });
           return;
         }
       }
@@ -196,12 +231,42 @@ export class ChatController {
       this.patch({ previousSessions: [...this.snapshot.previousSessions, previous], session: undefined });
       this.markUnconfirmedLost();
       await this.openSession();
-      this.patch({ phase: "ready", detail: "このエージェントは会話の復元に対応していません。新しい会話を開始しました。" });
+      this.reconnectAttempt = 0;
+      this.patch({ phase: "ready", detail: "このエージェントは会話の復元に対応していません。新しい会話を開始しました。", autoReconnectPending: false, autoReconnectExhausted: false, reconnectAttempt: 0 });
     } catch (error) {
       this.patch({ phase: "error", detail: describeError(error) });
+      this.scheduleReconnect();
     } finally {
       this.reconnecting = false;
     }
+  }
+
+  /** Stops waiting for an automatic reconnect. */
+  cancelAutoReconnect(): void {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
+    this.reconnectAttempt = 0;
+    if (this.snapshot.autoReconnectPending || this.snapshot.autoReconnectExhausted || this.snapshot.reconnectAttempt !== 0) {
+      this.patch({ autoReconnectPending: false, autoReconnectExhausted: false, reconnectAttempt: 0 });
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.disposed || !this.autoReconnect.enabled || this.reconnectTimer) return;
+    if (!this.snapshot.session) return;
+    if (this.snapshot.phase === "ready") return;
+    if (this.reconnectAttempt >= this.autoReconnect.maxAttempts) {
+      this.patch({ autoReconnectPending: false, autoReconnectExhausted: true });
+      return;
+    }
+    this.reconnectAttempt += 1;
+    const delay = Math.min(this.autoReconnect.initialDelayMs * 2 ** (this.reconnectAttempt - 1), this.autoReconnect.maxDelayMs);
+    this.patch({ autoReconnectPending: true, autoReconnectExhausted: false, reconnectAttempt: this.reconnectAttempt });
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      this.patch({ autoReconnectPending: false });
+      void this.reconnect();
+    }, delay);
   }
 
   subscribe(listener: (snapshot: ChatSnapshot) => void): () => void {
@@ -304,6 +369,7 @@ export class ChatController {
       return;
     }
     this.rejectPending();
+    this.cancelAutoReconnect();
     const previous = this.snapshot.session;
     this.patch({ session: undefined, inputs: [], previousSessions: [], detail: undefined });
     if (previous) await this.agent.closeSession(previous.sessionId);
@@ -327,6 +393,8 @@ export class ChatController {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
     this.rejectPending();
     this.agent?.dispose();
     void this.options.mcp?.close();
@@ -464,6 +532,7 @@ export class ChatController {
       phase: "error",
       detail,
     });
+    this.scheduleReconnect();
   }
 
   /** Marks inputs that belonged to a session that could not be resumed. */

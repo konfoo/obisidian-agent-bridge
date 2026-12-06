@@ -97,6 +97,12 @@ export default class AgentBridgePlugin extends Plugin {
       cwd: this.resolveWorkspaceDir(),
       configOptions: parseKeyValue(this.settings.sessionOptions),
       mcp: bridge,
+      autoReconnect: {
+        enabled: this.settings.autoReconnect,
+        maxAttempts: this.settings.autoReconnectMaxAttempts,
+        initialDelayMs: 1000,
+        maxDelayMs: 30_000,
+      },
       createAgent: (handlers) =>
         new AgentConnection(
           {

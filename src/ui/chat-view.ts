@@ -315,11 +315,23 @@ export class AgentBridgeChatView extends ItemView {
       actions?: { label: string; run: () => void; primary?: boolean }[];
     }[] = [];
     if (snapshot.phase === "error" && snapshot.detail) {
+      const status = snapshot.autoReconnectPending
+        ? ` ${strings.reconnect.autoPending(snapshot.reconnectAttempt)}`
+        : snapshot.autoReconnectExhausted
+          ? ` ${strings.reconnect.autoExhausted}`
+          : "";
       messages.push({
-        text: snapshot.detail,
+        text: `${snapshot.detail}${status}`,
         cls: "is-error",
         key: "error",
-        actions: snapshot.session ? [{ label: strings.action.reconnect, run: () => void this.controller?.reconnect(), primary: true }] : undefined,
+        actions: snapshot.session
+          ? [
+              { label: strings.action.reconnect, run: () => void this.controller?.reconnect({ manual: true }), primary: true },
+              ...(snapshot.autoReconnectPending
+                ? [{ label: strings.reconnect.stopAuto, run: () => this.controller?.cancelAutoReconnect() }]
+                : []),
+            ]
+          : undefined,
       });
     } else if (snapshot.detail) {
       messages.push({ text: snapshot.detail, cls: "is-warning", key: "detail" });

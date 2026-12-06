@@ -21,6 +21,10 @@ export interface AgentBridgeSettings {
   mcpServers: string;
   /** Enables the bundled demo server, which provides one MCP App. */
   demoServer: boolean;
+  /** Retries a lost connection automatically. */
+  autoReconnect: boolean;
+  /** Automatic reconnect attempts before waiting for the user. */
+  autoReconnectMaxAttempts: number;
   /** Development only. Runs the in-app self-test when the plugin loads. */
   selfTestOnLoad?: boolean;
 }
@@ -37,6 +41,8 @@ export const DEFAULT_SETTINGS: AgentBridgeSettings = {
   diagnosticLog: false,
   mcpServers: "",
   demoServer: false,
+  autoReconnect: true,
+  autoReconnectMaxAttempts: 6,
 };
 
 export class AgentBridgeSettingTab extends PluginSettingTab {
@@ -64,6 +70,11 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
         desc: `Vault を使わないときにエージェントが作業するフォルダーです。空欄なら ${DEFAULT_WORKSPACE_DIR} です。`,
         control: { type: "text", key: "workspaceDir" },
         visible: () => !this.plugin.settings.useVaultAsWorkspace,
+      },
+      {
+        name: "接続が切れたら自動で再接続する",
+        desc: "待機時間を延ばしながら自動で再接続し、会話の復元を試みます。",
+        control: { type: "toggle", key: "autoReconnect" },
       },
       {
         name: "診断ログ",
@@ -95,6 +106,18 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
             name: "環境変数",
             desc: "1行に1つの KEY=value を書きます。",
             control: { type: "textarea", key: "agentEnv", rows: 4 },
+          },
+          {
+            name: "自動再接続の回数",
+            desc: "この回数を超えると、手動で再接続するまで待機します。",
+            control: {
+              type: "number",
+              key: "autoReconnectMaxAttempts",
+              min: 1,
+              max: 20,
+              defaultValue: 6,
+              disabled: () => !this.plugin.settings.autoReconnect,
+            },
           },
           {
             name: "MCP サーバー",

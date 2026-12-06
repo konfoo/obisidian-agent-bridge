@@ -13,6 +13,9 @@ const forgetSessions = args.has("--no-session") || args.has("--forget");
 const statePath = process.env.FAKE_AGENT_STATE;
 const log = args.has("--log") ? (line) => process.stderr.write(`${line}\n`) : () => {};
 
+// A test can make every new process fail immediately by creating this file.
+if (process.env.FAKE_AGENT_CRASH_FILE && existsSync(process.env.FAKE_AGENT_CRASH_FILE)) process.exit(6);
+
 const emptyState = () => ({ sessions: [], history: [], prompts: {}, nextSession: 1, nextMessage: 1 });
 let state = emptyState();
 if (statePath && existsSync(statePath) && !forgetSessions) {
