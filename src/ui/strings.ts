@@ -108,6 +108,9 @@ export const strings = {
     cancelled: "中止",
     failed: "失敗",
     contextFailed: "このノートを読み込めませんでした",
+    actionRequired: "確認が必要です",
+    openTask: "タスクを開く",
+    taskFallback: "タスク",
   },
   skills: {
     menu: "スキル",

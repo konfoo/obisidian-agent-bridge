@@ -695,6 +695,28 @@
   white-space: pre-wrap;
 }
 
+.agent-bridge-task-notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-1);
+  max-width: 320px;
+}
+
+.agent-bridge-task-notice-title {
+  font-weight: var(--font-semibold);
+}
+
+.agent-bridge-task-notice-message {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  white-space: pre-wrap;
+}
+
+.agent-bridge-task-notice-button {
+  align-self: flex-start;
+  margin-top: var(--size-2-1);
+}
+
 /* Session history */
 
 .agent-bridge-history-search {

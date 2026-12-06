@@ -13,11 +13,18 @@ export interface TaskRequest {
   context?: { path: string; text: string };
 }
 
+export interface TaskPendingAction {
+  kind: "permission" | "elicitation";
+  title?: string;
+  message?: string;
+}
+
 export interface TaskSnapshot {
   id: string;
   title?: string;
   status: TaskStatus;
   sessionId?: string;
+  pending?: TaskPendingAction;
   error?: string;
 }
 
@@ -70,6 +77,11 @@ export class AgentTask {
     this.unsubscribe = this.controller.subscribe((snapshot) => this.onSnapshot(snapshot));
   }
 
+  /** Whether the task's chat tab is the one the user is looking at. */
+  isActive(): boolean {
+    return this.leaf ? this.leaf.view.app.workspace.activeLeaf === this.leaf : false;
+  }
+
   async start(): Promise<void> {
     if (this.started || this.finished) return;
     this.started = true;
@@ -103,7 +115,9 @@ export class AgentTask {
 
   async focus(): Promise<void> {
     if (!this.leaf) return;
-    await this.leaf.view.app.workspace.revealLeaf(this.leaf);
+    const workspace = this.leaf.view.app.workspace;
+    await workspace.revealLeaf(this.leaf);
+    workspace.setActiveLeaf(this.leaf, { focus: true });
   }
 
   async cancel(): Promise<void> {
@@ -127,13 +141,38 @@ export class AgentTask {
 
   private onSnapshot(snapshot: ChatSnapshot): void {
     if (this.finished) return;
-    if (snapshot.permission || snapshot.elicitation || snapshot.session?.foreground === "requires_action") {
-      if (this.snapshot.status !== "waiting") this.update({ status: "waiting", sessionId: snapshot.session?.sessionId });
+    const pending: TaskPendingAction | undefined = snapshot.permission
+      ? {
+        kind: "permission",
+        ...(snapshot.permission.request.title ? { title: snapshot.permission.request.title } : {}),
+        ...(snapshot.permission.request.description ? { message: snapshot.permission.request.description } : {}),
+      }
+      : snapshot.elicitation
+        ? {
+          kind: "elicitation",
+          ...(snapshot.elicitation.request.message ? { message: snapshot.elicitation.request.message } : {}),
+        }
+        : snapshot.session?.foreground === "requires_action"
+          ? { kind: "permission" }
+          : undefined;
+
+    if (pending) {
+      const changed = this.snapshot.status !== "waiting"
+        || JSON.stringify(this.snapshot.pending) !== JSON.stringify(pending);
+      if (changed) {
+        this.update({
+          status: "waiting",
+          sessionId: snapshot.session?.sessionId,
+          pending,
+        });
+      }
       return;
     }
     if (snapshot.session?.foreground === "running") {
       this.turnStarted = true;
-      if (this.snapshot.status !== "running") this.update({ status: "running", sessionId: snapshot.session.sessionId });
+      if (this.snapshot.status !== "running") {
+        this.update({ status: "running", sessionId: snapshot.session.sessionId, pending: undefined });
+      }
       return;
     }
     if (snapshot.session?.foreground === "idle" && this.sent && (this.turnStarted || snapshot.session.stopReason)) {
@@ -166,7 +205,12 @@ export class AgentTask {
       text: finalAssistantText(session),
       ...(error ? { error } : {}),
     };
-    this.update({ status, ...(result.sessionId ? { sessionId: result.sessionId } : {}), ...(error ? { error } : {}) });
+    this.update({
+      status,
+      pending: undefined,
+      ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+      ...(error ? { error } : {}),
+    });
     this.resolveResult(result);
   }
 }

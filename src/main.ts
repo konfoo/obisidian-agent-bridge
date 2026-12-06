@@ -18,7 +18,7 @@ import { AgentConnection } from "./acp/connection";
 import { expandHome } from "./acp/command";
 import { parseButtonBlockConfig } from "./button-block";
 import { ChatController } from "./chat/controller";
-import { AgentTask, type TaskRequest } from "./tasks/task";
+import { AgentTask, type TaskRequest, type TaskSnapshot } from "./tasks/task";
 import { runSelfTest } from "./dev/self-test";
 import { DiagnosticLog } from "./log/diagnostic-log";
 import {
@@ -67,6 +67,8 @@ export default class AgentBridgePlugin extends Plugin {
   /** Tasks started from agent-bridge button blocks. */
   readonly tasks = new Map<string, AgentTask>();
   private readonly pendingTaskLeaves = new WeakMap<WorkspaceLeaf, string>();
+  private readonly taskNotices = new Map<string, Notice>();
+  private readonly taskNoticeSignatures = new Map<string, string>();
 
   private readonly controllers = new Set<ChatController>();
   private autoExporting = false;
@@ -83,6 +85,7 @@ export default class AgentBridgePlugin extends Plugin {
 
     this.registerView(VIEW_TYPE_AGENT_BRIDGE, (leaf: WorkspaceLeaf) => new AgentBridgeChatView(leaf, this));
     this.registerMarkdownCodeBlockProcessor("agent-bridge", (source, el, ctx) => this.renderButtonBlock(source, el, ctx));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.syncAllTaskNotices()));
 
     this.addRibbonIcon("messages-square", strings.viewTitle, () => void this.activateView());
     this.addCommand({ id: "open-chat", name: "チャットを開く", callback: () => void this.activateView() });
@@ -121,6 +124,9 @@ export default class AgentBridgePlugin extends Plugin {
   }
 
   override onunload(): void {
+    for (const notice of this.taskNotices.values()) notice.hide();
+    this.taskNotices.clear();
+    this.taskNoticeSignatures.clear();
     for (const controller of this.controllers) controller.dispose();
     this.controllers.clear();
     void this.diagnostic.close();
@@ -203,6 +209,7 @@ export default class AgentBridgePlugin extends Plugin {
     });
     const task = new AgentTask(id, request, controller);
     this.tasks.set(id, task);
+    task.subscribe((state) => this.syncTaskNotice(task, state));
     void this.openTaskView(id).catch((error) => {
       task.fail(error instanceof Error ? error.message : String(error));
       controller.dispose();
@@ -218,12 +225,15 @@ export default class AgentBridgePlugin extends Plugin {
   }
 
   private async openTaskView(taskId: string): Promise<void> {
-    const leaf = this.app.workspace.getLeaf("tab");
+    // Task chats live in the right sidebar, alongside the normal chat, so they
+    // do not take over the editor tabs.
+    const leaf = this.app.workspace.getRightLeaf(false) ?? this.app.workspace.getLeaf("tab");
     this.pendingTaskLeaves.set(leaf, taskId);
     await leaf.setViewState({
       type: VIEW_TYPE_AGENT_BRIDGE,
       active: true,
     });
+    await this.app.workspace.revealLeaf(leaf);
   }
 
   private resolveTaskWorkspace(workspace: TaskRequest["workspace"]): string {
@@ -358,6 +368,65 @@ export default class AgentBridgePlugin extends Plugin {
 
   private renderButtonBlockError(el: HTMLElement, message: string): void {
     el.createDiv({ cls: "agent-bridge-button-block is-error", text: message });
+  }
+
+  private syncAllTaskNotices(): void {
+    for (const task of this.tasks.values()) this.syncTaskNotice(task, task.state);
+  }
+
+  private syncTaskNotice(task: AgentTask, state: TaskSnapshot): void {
+    const existing = this.taskNotices.get(task.id);
+    if (state.status !== "waiting" || task.isActive()) {
+      existing?.hide();
+      this.taskNotices.delete(task.id);
+      this.taskNoticeSignatures.delete(task.id);
+      return;
+    }
+
+    const signature = [
+      state.pending?.kind ?? "",
+      state.pending?.title ?? "",
+      state.pending?.message ?? "",
+    ].join("\u0000");
+    if (
+      existing
+      && existing.containerEl.isConnected
+      && this.taskNoticeSignatures.get(task.id) === signature
+    ) {
+      return;
+    }
+    existing?.hide();
+    this.taskNotices.delete(task.id);
+
+    const content = document.createElement("div");
+    content.addClass("agent-bridge-task-notice");
+    content.createDiv({
+      cls: "agent-bridge-task-notice-title",
+      text: `${task.request.title ?? strings.buttonBlock.taskFallback}: ${strings.buttonBlock.actionRequired}`,
+    });
+    if (state.pending?.title) {
+      content.createDiv({ cls: "agent-bridge-task-notice-message", text: state.pending.title });
+    }
+    if (state.pending?.message) {
+      content.createDiv({ cls: "agent-bridge-task-notice-message", text: state.pending.message });
+    }
+    let notice: Notice;
+    const open = content.createEl("button", {
+      cls: "agent-bridge-task-notice-button",
+      text: strings.buttonBlock.openTask,
+    });
+    open.addEventListener("click", () => {
+      notice.hide();
+      this.taskNotices.delete(task.id);
+      this.taskNoticeSignatures.delete(task.id);
+      if (task.state.status === "waiting") void task.focus();
+    });
+
+    const fragment = document.createDocumentFragment();
+    fragment.append(content);
+    notice = new Notice(fragment, 0);
+    this.taskNotices.set(task.id, notice);
+    this.taskNoticeSignatures.set(task.id, signature);
   }
 
   /** Absolute path of this plugin's data folder. `manifest.dir` is relative to the vault. */
