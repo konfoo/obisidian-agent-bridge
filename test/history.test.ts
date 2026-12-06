@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { AgentConnection, type AgentHandlers } from "../src/acp/connection";
 import { ChatController, type ChatControllerOptions, type ChatSnapshot } from "../src/chat/controller";
+import { forkCursorBefore } from "../src/session/state";
 
 const FAKE_AGENT = join(fileURLToPath(new URL(".", import.meta.url)), "fixtures", "fake-agent.mjs");
 
@@ -106,6 +107,75 @@ describe("session history", () => {
       expect(controller.current.session?.sessionId).toBe("s1");
       expect(messages(controller.current)).toEqual(["user_message:hello", "agent_message:OK"]);
       expect(controller.current.detail).toContain("読み込めませんでした");
+    } finally {
+      controller.dispose();
+    }
+  }, 20000);
+});
+
+describe("session fork and delete", () => {
+  it("forks at a cursor, then deletes past and current sessions", async () => {
+    const statePath = join(mkdtempSync(join(tmpdir(), "agent-bridge-")), "state.json");
+    const controller = harness(statePath);
+    try {
+      await controller.start();
+      await controller.send("first question");
+      await waitFor(() => controller.current, (snapshot) => snapshot.session?.foreground === "idle");
+      await controller.send("second question");
+      const current = await waitFor(
+        () => controller.current,
+        (snapshot) => snapshot.session?.foreground === "idle" && snapshot.session.sessionId === "s1",
+      );
+      const state = current.session!;
+      const second = state.entities.find(
+        (entity) => entity.kind === "message" && entity.type === "user_message" && entity.content.some((block) => block.text === "second question"),
+      );
+      expect(second).toBeDefined();
+      const cursor = forkCursorBefore(state, (second as { id: string }).id);
+      expect(cursor).toMatchObject({ canFork: true, position: "before" });
+
+      expect(await controller.forkSession({ sessionId: state.sessionId, cwd: "/tmp", cursorId: cursor!.cursorId })).toBe(true);
+      const forked = await waitFor(
+        () => controller.current,
+        (snapshot) => snapshot.session?.sessionId === "s2" && snapshot.phase === "ready",
+      );
+      // The fork contains the first turn only: the cursor sits before the second question.
+      expect(messages(forked)).toEqual(["user_message:first question", "agent_message:OK"]);
+      expect((await controller.listSessions({})).sessions.map((session) => session.sessionId)).toEqual(["s1", "s2"]);
+
+      expect(await controller.deleteSession("s1")).toBe(true);
+      expect((await controller.listSessions({})).sessions.map((session) => session.sessionId)).toEqual(["s2"]);
+
+      expect(await controller.deleteSession("s2")).toBe(true);
+      const fresh = await waitFor(
+        () => controller.current,
+        (snapshot) => snapshot.session?.sessionId === "s3" && snapshot.phase === "ready",
+      );
+      expect(messages(fresh)).toEqual([]);
+      // Deleting the open session starts a replacement, which is now the only one left.
+      expect((await controller.listSessions({})).sessions.map((session) => session.sessionId)).toEqual(["s3"]);
+    } finally {
+      controller.dispose();
+    }
+  }, 20000);
+
+  it("duplicates a whole session when no cursor is given", async () => {
+    const statePath = join(mkdtempSync(join(tmpdir(), "agent-bridge-")), "state.json");
+    const controller = harness(statePath);
+    try {
+      await controller.start();
+      await controller.send("keep this");
+      const current = await waitFor(
+        () => controller.current,
+        (snapshot) => snapshot.session?.foreground === "idle" && snapshot.session.sessionId === "s1",
+      );
+      expect(await controller.forkSession({ sessionId: current.session!.sessionId, cwd: "/tmp" })).toBe(true);
+      const forked = await waitFor(
+        () => controller.current,
+        (snapshot) => snapshot.session?.sessionId === "s2" && snapshot.phase === "ready",
+      );
+      expect(messages(forked)).toEqual(["user_message:keep this", "agent_message:OK"]);
+      expect(forked.previousSessions).toEqual([]);
     } finally {
       controller.dispose();
     }

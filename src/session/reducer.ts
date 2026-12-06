@@ -135,6 +135,29 @@ export function applySessionUpdate(state: SessionState, update: SessionUpdate): 
       };
     }
 
+    case "cursor_update": {
+      const cursorId = typeof update.cursorId === "string" ? update.cursorId : "";
+      if (!cursorId) return state;
+      const previous = state.cursors[cursorId];
+      const capabilities = update.capabilities as { fork?: unknown } | null | undefined;
+      const anchor = update.anchor as { type?: unknown; messageId?: unknown; position?: unknown } | null | undefined;
+      // Cursor updates use patch semantics: an omitted field keeps the stored value.
+      const messageId = "anchor" in update
+        ? anchor?.type === "user_message" && typeof anchor.messageId === "string" ? anchor.messageId : undefined
+        : previous?.messageId;
+      const position = "anchor" in update
+        ? typeof anchor?.position === "string" ? anchor.position : undefined
+        : previous?.position;
+      const canFork = "capabilities" in update
+        ? capabilities?.fork !== undefined && capabilities?.fork !== null
+        : previous?.canFork ?? false;
+      return {
+        ...state,
+        cursors: { ...state.cursors, [cursorId]: { cursorId, messageId, position, canFork } },
+        rev: state.rev + 1,
+      };
+    }
+
     case "plan_removed":
       // No plan panel in this prototype; nothing to remove.
       return state;

@@ -7,9 +7,9 @@ import { isForegroundActive, type ChatController, type ChatSnapshot, type Pendin
 import type { SessionState } from "../session/state";
 import type AgentBridgePlugin from "../main";
 import type { AgentToolCall } from "../mcp/bridge";
-import { type ContentBlock, entityKey, textOf, type SessionEntity } from "../session/state";
+import { type ContentBlock, entityKey, forkCursorBefore, textOf, type SessionEntity } from "../session/state";
 import { isDiffBlock, renderDiffBlock } from "./diff";
-import { ConsentModal, type ConsentRequest, ElicitationModal, SessionHistoryModal } from "./modals";
+import { ConfirmModal, ConsentModal, type ConsentRequest, ElicitationModal, SessionHistoryModal } from "./modals";
 import { strings } from "./strings";
 
 export const VIEW_TYPE_AGENT_BRIDGE = "agent-bridge-chat";
@@ -209,12 +209,47 @@ export class AgentBridgeChatView extends ItemView {
     if (!controller) return;
     new SessionHistoryModal(this.app, {
       cwd: controller.cwd,
-      currentSessionId: controller.current.session?.sessionId,
-      running: isForegroundActive(controller.current.session),
+      currentSessionId: () => controller.current.session?.sessionId,
+      running: () => isForegroundActive(controller.current.session),
+      canFork: controller.current.supportsFork,
+      canDelete: controller.current.supportsDelete,
       list: (params) => controller.listSessions(params),
-      choose: (sessionId) => controller.restoreSession(sessionId),
+      choose: (session) => controller.restoreSession(session.sessionId, session.cwd),
+      delete: (session) => controller.deleteSession(session.sessionId),
+      fork: (session) => controller.forkSession({ sessionId: session.sessionId, cwd: session.cwd }),
       failureDetail: () => controller.current.detail ?? strings.history.failed,
     }).open();
+  }
+
+  /** Copies the conversation up to the user message that owns `cursorId`. */
+  private forkAt(cursorId: string): void {
+    const controller = this.controller;
+    const session = controller?.current.session;
+    if (!controller || !session) return;
+    const fork = async (): Promise<void> => {
+      const forked = await controller.forkSession({
+        sessionId: session.sessionId,
+        cwd: session.cwd ?? controller.cwd,
+        cursorId,
+      });
+      new Notice(forked ? strings.history.forked : strings.history.forkFailed);
+    };
+    if (!isForegroundActive(session)) {
+      void fork();
+      return;
+    }
+    new ConfirmModal(
+      this.app,
+      {
+        title: strings.history.forkTitle,
+        message: `${strings.history.forkMessage}\n\n${strings.history.forkRunning}`,
+        confirmLabel: strings.history.fork,
+        cancelLabel: strings.history.cancel,
+      },
+      (confirmed) => {
+        if (confirmed) void fork();
+      },
+    ).open();
   }
 
   private buildDom(): void {
@@ -529,9 +564,11 @@ export class AgentBridgeChatView extends ItemView {
         else this.timelineEl.prepend(el);
       }
       const needsMarkdown = renderMarkdown && entity.kind === "message" && (entity.type === "agent_message" || entity.type === "session_message");
-      if (el.dataset.rev !== String(entity.rev) || needsMarkdown) {
+      const forkable = this.forkCursorFor(snapshot, entity) !== undefined;
+      if (el.dataset.rev !== String(entity.rev) || needsMarkdown || el.dataset.forkable !== String(forkable)) {
         this.renderEntity(el, entity, snapshot);
         el.dataset.rev = String(entity.rev);
+        el.dataset.forkable = String(forkable);
       }
       previous = el;
     }
@@ -571,6 +608,33 @@ export class AgentBridgeChatView extends ItemView {
       body.addClass("agent-bridge-plain");
       body.textContent = text;
     }
+    const cursorId = this.forkCursorFor(snapshot, entity);
+    if (cursorId) {
+      const actions = el.createDiv({ cls: "agent-bridge-message-actions" });
+      const fork = actions.createEl("button", { cls: "agent-bridge-fork", text: strings.action.fork });
+      setTooltip(fork, strings.history.forkAtMessage);
+      fork.addEventListener("click", () => this.forkAt(cursorId));
+    }
+  }
+
+  /**
+   * The cursor a user message can fork at. The cursor of the turn that is
+   * running belongs to work that is not finished, so it is withheld until idle.
+   */
+  private forkCursorFor(snapshot: ChatSnapshot, entity: SessionEntity): string | undefined {
+    if (entity.kind !== "message" || entity.type !== "user_message") return undefined;
+    if (isForegroundActive(snapshot.session) && this.isLastUserMessage(snapshot, entity.id)) return undefined;
+    return forkCursorBefore(snapshot.session, entity.id)?.cursorId;
+  }
+
+  private isLastUserMessage(snapshot: ChatSnapshot, messageId: string): boolean {
+    const entities = snapshot.session?.entities ?? [];
+    for (let index = entities.length - 1; index >= 0; index -= 1) {
+      const entity = entities[index];
+      if (!entity) continue;
+      if (entity.kind === "message" && entity.type === "user_message") return entity.id === messageId;
+    }
+    return false;
   }
 
   private renderToolCall(el: HTMLElement, entity: Extract<SessionEntity, { kind: "tool_call" }>, snapshot: ChatSnapshot): void {

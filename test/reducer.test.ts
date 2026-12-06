@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applySessionUpdate } from "../src/session/reducer";
-import { createSessionState, entityKey, textOf } from "../src/session/state";
+import { createSessionState, entityKey, forkCursorBefore, textOf } from "../src/session/state";
 
 const chunk = (sessionUpdate: string, rest: Record<string, unknown>) => ({ sessionUpdate, ...rest });
 
@@ -84,5 +84,21 @@ describe("terminals", () => {
     state = applySessionUpdate(state, { sessionUpdate: "terminal_output_chunk", terminalId: "t1", data: "b.txt\n" });
     state = applySessionUpdate(state, { sessionUpdate: "terminal_update", terminalId: "t1", exitStatus: { exitCode: 0 } });
     expect(state.terminals.t1).toMatchObject({ command: "ls", cwd: "/tmp", output: "a.txt\nb.txt\n", exitStatus: { exitCode: 0 } });
+  });
+});
+
+describe("session cursors", () => {
+  it("stores forkable cursors and patches them by id", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("cursor_update", {
+      cursorId: "before:t1",
+      capabilities: { fork: {} },
+      anchor: { type: "user_message", messageId: "m2", position: "before" },
+    }));
+    expect(forkCursorBefore(state, "m2")).toMatchObject({ cursorId: "before:t1", canFork: true, position: "before" });
+
+    state = applySessionUpdate(state, chunk("cursor_update", { cursorId: "before:t1", capabilities: null, anchor: null }));
+    expect(forkCursorBefore(state, "m2")).toBeUndefined();
+    expect(state.cursors["before:t1"]).toMatchObject({ messageId: undefined, canFork: false });
   });
 });

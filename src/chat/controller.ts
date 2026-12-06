@@ -89,6 +89,10 @@ export interface ChatSnapshot {
   supportsResume: boolean;
   /** The agent can list its sessions. */
   supportsSessionList: boolean;
+  /** The agent can delete sessions from its history. */
+  supportsDelete: boolean;
+  /** The agent can fork a session at a cursor. */
+  supportsFork: boolean;
   /** The agent is replaying history after a reconnect. */
   replaying: boolean;
   session?: SessionState;
@@ -144,7 +148,7 @@ export interface ChatControllerOptions {
   /** Session to reopen on start instead of creating a new one. */
   restoreSessionId?: string;
   /** Called whenever the active session changes, so the caller can remember it. */
-  onSessionChanged?: (sessionId: string) => void;
+  onSessionChanged?: (sessionId: string, cwd: string) => void;
 }
 
 /**
@@ -161,6 +165,8 @@ export class ChatController {
     embeddedContext: false,
     supportsResume: false,
     supportsSessionList: false,
+    supportsDelete: false,
+    supportsFork: false,
     replaying: false,
     subagents: [],
     previousSessions: [],
@@ -259,14 +265,16 @@ export class ChatController {
         embeddedContext: info.embeddedContext,
         supportsResume: info.supportsResume,
         supportsSessionList: info.supportsSessionList,
+        supportsDelete: info.supportsDelete,
+        supportsFork: info.supportsFork,
       });
 
       if (info.supportsResume) {
         this.replayCompleted = false;
         // Start from an empty state; the replay rebuilds the transcript.
-        this.patch({ session: createSessionState(previous.sessionId), replaying: true });
+        this.patch({ session: createSessionState(previous.sessionId, previous.cwd ?? this.options.cwd), replaying: true });
         try {
-          await agent.resumeSession({ sessionId: previous.sessionId, cwd: this.options.cwd, replay: true });
+          await agent.resumeSession({ sessionId: previous.sessionId, cwd: previous.cwd ?? this.options.cwd, replay: true });
           if (!this.replayCompleted) throw new Error("エージェントが履歴の再生を完了しませんでした。");
           // Unconfirmed inputs surface in the view as a resend/discard prompt.
           this.reconnectAttempt = 0;
@@ -306,22 +314,70 @@ export class ChatController {
    * Opens a session the agent already knows and replays its history. The
    * previous transcript stays visible if the session cannot be loaded.
    */
-  async restoreSession(sessionId: string): Promise<boolean> {
+  async restoreSession(sessionId: string, cwd = this.options.cwd): Promise<boolean> {
     const agent = this.agent;
     if (!agent || this.snapshot.phase !== "ready") return false;
     const previous = this.snapshot.session;
     if (previous?.sessionId === sessionId) return true;
 
     this.patch({ phase: "restoring", detail: "履歴を読み込んでいます…" });
-    const restored = await this.resumeInto(sessionId, previous);
+    const restored = await this.resumeInto(sessionId, cwd, previous);
     if (!restored) {
       this.patch({ phase: "ready", detail: "履歴を読み込めませんでした。", replaying: false });
       return false;
     }
+    this.rejectPending();
     this.patch({ phase: "ready", detail: undefined, replaying: false, inputs: [] });
-    this.options.onSessionChanged?.(sessionId);
+    this.options.onSessionChanged?.(sessionId, cwd);
     if (previous) void agent.closeSession(previous.sessionId).catch(() => undefined);
     return true;
+  }
+
+  /** Deletes a session from the agent's history. */
+  async deleteSession(sessionId: string): Promise<boolean> {
+    const agent = this.agent;
+    if (!agent || this.snapshot.phase !== "ready" || !this.snapshot.supportsDelete) return false;
+    const previous = this.snapshot.session;
+    try {
+      await agent.deleteSession(sessionId);
+    } catch (error) {
+      this.patch({ detail: describeError(error) });
+      return false;
+    }
+    if (previous?.sessionId !== sessionId) return true;
+
+    // The displayed conversation is gone; start a fresh one so the view stays usable.
+    this.rejectPending();
+    this.subagents.clear();
+    this.patch({ session: undefined, inputs: [], subagents: [], previousSessions: [], detail: undefined });
+    await this.openSession();
+    return true;
+  }
+
+  /** Copies a session (or the turns before `cursorId`) and opens the copy. */
+  async forkSession(params: { sessionId: string; cwd: string; cursorId?: string }): Promise<boolean> {
+    const agent = this.agent;
+    if (!agent || this.snapshot.phase !== "ready" || !this.snapshot.supportsFork) return false;
+    const previous = this.snapshot.session;
+    this.patch({ phase: "restoring", detail: "会話を分岐しています…" });
+    try {
+      const forked = await agent.forkSession(params);
+      const restored = await this.resumeInto(forked.sessionId, params.cwd, previous);
+      if (!restored) {
+        this.patch({ phase: "ready", detail: "分岐した会話を開けませんでした。", replaying: false });
+        return false;
+      }
+      this.rejectPending();
+      this.patch({ phase: "ready", detail: undefined, replaying: false, inputs: [] });
+      this.options.onSessionChanged?.(forked.sessionId, params.cwd);
+      if (previous && previous.sessionId !== forked.sessionId) {
+        void agent.closeSession(previous.sessionId).catch(() => undefined);
+      }
+      return true;
+    } catch (error) {
+      this.patch({ phase: "ready", detail: describeError(error), replaying: false });
+      return false;
+    }
   }
 
   /** Stops waiting for an automatic reconnect. */
@@ -376,6 +432,8 @@ export class ChatController {
         embeddedContext: info.embeddedContext,
         supportsResume: info.supportsResume,
         supportsSessionList: info.supportsSessionList,
+        supportsDelete: info.supportsDelete,
+        supportsFork: info.supportsFork,
       });
     } catch (error) {
       this.reportFatal(describeError(error));
@@ -390,9 +448,9 @@ export class ChatController {
       .catch(() => undefined);
 
     if (this.options.restoreSessionId && info.supportsResume) {
-      const restored = await this.resumeInto(this.options.restoreSessionId, undefined);
+      const restored = await this.resumeInto(this.options.restoreSessionId, this.options.cwd, undefined);
       if (restored) {
-        this.options.onSessionChanged?.(this.options.restoreSessionId);
+        this.options.onSessionChanged?.(this.options.restoreSessionId, this.options.cwd);
         return;
       }
       await this.openSession();
@@ -524,14 +582,14 @@ export class ChatController {
   }
 
   /** Reattaches to a session and replays its history into a fresh transcript. */
-  private async resumeInto(sessionId: string, previous: SessionState | undefined): Promise<boolean> {
+  private async resumeInto(sessionId: string, cwd: string, previous: SessionState | undefined): Promise<boolean> {
     const agent = this.agent;
     if (!agent) return false;
     this.replayCompleted = false;
     this.subagents.clear();
-    this.patch({ session: createSessionState(sessionId), subagents: [], replaying: true });
+    this.patch({ session: createSessionState(sessionId, cwd), subagents: [], replaying: true });
     try {
-      await agent.resumeSession({ sessionId, cwd: this.options.cwd, replay: true });
+      await agent.resumeSession({ sessionId, cwd, replay: true });
       if (!this.replayCompleted) throw new Error("履歴の再生が完了しませんでした。");
       this.patch({ replaying: false });
       return true;
@@ -547,8 +605,8 @@ export class ChatController {
     this.subagents.clear();
     try {
       const { sessionId } = await agent.newSession({ cwd: this.options.cwd, configOptions: this.options.configOptions });
-      this.patch({ session: createSessionState(sessionId), subagents: [] });
-      this.options.onSessionChanged?.(sessionId);
+      this.patch({ session: createSessionState(sessionId, this.options.cwd), subagents: [] });
+      this.options.onSessionChanged?.(sessionId, this.options.cwd);
     } catch (error) {
       // For example -32000 when the agent needs the user to sign in.
       this.patch({ detail: describeError(error) });

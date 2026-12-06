@@ -207,11 +207,17 @@ export class ConfirmModal extends Modal {
 
 export interface SessionHistoryDeps {
   cwd: string;
-  currentSessionId?: string;
-  running: boolean;
+  currentSessionId(): string | undefined;
+  running(): boolean;
+  canFork: boolean;
+  canDelete: boolean;
   list(params: { cwd?: string; cursor?: string }): Promise<SessionPage>;
   /** Opens the session; returns false when it could not be restored. */
-  choose(sessionId: string): Promise<boolean>;
+  choose(session: SessionSummary): Promise<boolean>;
+  /** Deletes the session from the agent's history. */
+  delete(session: SessionSummary): Promise<boolean>;
+  /** Copies the session and opens the copy. */
+  fork(session: SessionSummary): Promise<boolean>;
   /** Message to show when `choose` fails. */
   failureDetail(): string;
 }
@@ -311,15 +317,25 @@ export class SessionHistoryModal extends Modal {
     }
 
     for (const session of this.sessions) {
-      const current = session.sessionId === this.deps.currentSessionId;
+      const current = session.sessionId === this.deps.currentSessionId();
       const title = session.title?.trim() || strings.history.untitled;
       const updated = session.updatedAt ? relativeTime(session.updatedAt) : "";
       const folder = session.cwd.split(/[\\/]/).filter(Boolean).pop() ?? session.cwd;
       const setting = new Setting(listEl).setName(title).setDesc([folder, updated].filter(Boolean).join(" · "));
+      if (this.deps.canFork) {
+        setting.addExtraButton((button) =>
+          button.setIcon("git-branch").setTooltip(strings.history.fork).onClick(() => this.forkSession(session)),
+        );
+      }
+      if (this.deps.canDelete) {
+        setting.addExtraButton((button) =>
+          button.setIcon("trash-2").setTooltip(strings.history.delete).onClick(() => this.deleteSession(session)),
+        );
+      }
       if (current) setting.addButton((button) => button.setButtonText(strings.history.current).setDisabled(true));
       else {
         setting.addButton((button) =>
-          button.setButtonText(strings.history.open).onClick(() => this.openSession(session.sessionId)),
+          button.setButtonText(strings.history.open).onClick(() => this.openSession(session)),
         );
       }
     }
@@ -330,9 +346,9 @@ export class SessionHistoryModal extends Modal {
     }
   }
 
-  private openSession(sessionId: string): void {
+  private openSession(session: SessionSummary): void {
     const open = async (): Promise<void> => {
-      const restored = await this.deps.choose(sessionId);
+      const restored = await this.deps.choose(session);
       if (restored) {
         new Notice(strings.history.opened);
         this.close();
@@ -340,7 +356,7 @@ export class SessionHistoryModal extends Modal {
         new Notice(this.deps.failureDetail());
       }
     };
-    if (!this.deps.running) {
+    if (!this.deps.running()) {
       void open();
       return;
     }
@@ -354,6 +370,61 @@ export class SessionHistoryModal extends Modal {
       },
       (confirmed) => {
         if (confirmed) void open();
+      },
+    ).open();
+  }
+
+  private forkSession(session: SessionSummary): void {
+    const fork = async (): Promise<void> => {
+      if (await this.deps.fork(session)) {
+        new Notice(strings.history.forked);
+        this.close();
+      } else {
+        new Notice(strings.history.forkFailed);
+      }
+    };
+    const running = this.deps.running();
+    new ConfirmModal(
+      this.app,
+      {
+        title: strings.history.forkTitle,
+        message: running ? `${strings.history.forkMessage}\n\n${strings.history.forkRunning}` : strings.history.forkMessage,
+        confirmLabel: strings.history.fork,
+        cancelLabel: strings.history.cancel,
+      },
+      (confirmed) => {
+        if (confirmed) void fork();
+      },
+    ).open();
+  }
+
+  private deleteSession(session: SessionSummary): void {
+    const title = session.title?.trim() || strings.history.untitled;
+    const current = session.sessionId === this.deps.currentSessionId();
+    const message = [
+      `「${title}」`,
+      strings.history.deleteMessage,
+      current ? strings.history.deleteCurrent : undefined,
+      current && this.deps.running() ? strings.history.forkRunning : undefined,
+    ].filter(Boolean).join("\n\n");
+    new ConfirmModal(
+      this.app,
+      {
+        title: strings.history.deleteTitle,
+        message,
+        confirmLabel: strings.history.deleteConfirm,
+        cancelLabel: strings.history.cancel,
+      },
+      (confirmed) => {
+        if (!confirmed) return;
+        void (async () => {
+          if (await this.deps.delete(session)) {
+            new Notice(strings.history.deleted);
+            await this.load(true);
+          } else {
+            new Notice(strings.history.deleteFailed);
+          }
+        })();
       },
     ).open();
   }

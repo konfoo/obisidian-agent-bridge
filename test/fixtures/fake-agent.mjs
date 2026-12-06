@@ -48,7 +48,7 @@ const recordMessage = (message) => {
 
 app.onRequest(acp.methods.agent.initialize, () => ({
   protocolVersion: args.has("--v1") ? 1 : acp.PROTOCOL_VERSION,
-  capabilities: { session: { prompt: { embeddedContext: {} }, mcp: { acp: {} } } },
+  capabilities: { session: { prompt: { embeddedContext: {} }, mcp: { acp: {} }, delete: {}, fork: {} } },
   info: { name: "fake-agent", version: "0.0.1" },
   ...(supportsSteering ? { _meta: { steering: { supported: true } } } : {}),
 }));
@@ -84,6 +84,45 @@ app.onRequest(acp.methods.agent.session.list, (ctx) => {
       updatedAt: new Date().toISOString(),
     }));
   return { sessions };
+});
+
+app.onRequest(acp.methods.agent.session.delete, (ctx) => {
+  const { sessionId } = ctx.params;
+  state.sessions = state.sessions.filter((id) => id !== sessionId);
+  state.history = state.history.filter((entry) => entry.sessionId !== sessionId);
+  delete state.titles[sessionId];
+  delete state.sessionCwds[sessionId];
+  save();
+  return {};
+});
+
+app.onRequest(acp.methods.agent.session.fork, (ctx) => {
+  const { sessionId, cwd, cursorId } = ctx.params;
+  if (!state.sessions.includes(sessionId)) {
+    throw new acp.RequestError(-32002, "Session not found", { sessionId });
+  }
+  const entries = state.history.filter((entry) => entry.sessionId === sessionId);
+  let copied = entries;
+  if (cursorId) {
+    const prefix = "before:";
+    if (!cursorId.startsWith(prefix)) throw new acp.RequestError(-32602, "Invalid cursor", { cursorId });
+    const messageId = cursorId.slice(prefix.length);
+    const index = entries.findIndex(
+      (entry) => entry.update.sessionUpdate === "user_message_chunk" && entry.update.messageId === messageId,
+    );
+    if (index < 0) throw new acp.RequestError(-32602, "Invalid cursor", { cursorId });
+    copied = entries.slice(0, index);
+  }
+  const forkedId = `s${state.nextSession++}`;
+  state.sessions.push(forkedId);
+  state.sessionCwds[forkedId] = cwd;
+  state.titles[forkedId] = `${state.titles[sessionId] ?? "Session"} (fork)`;
+  // Cursor announcements belong to the turns they precede; a fork recomputes them.
+  for (const entry of copied.filter((entry) => entry.update.sessionUpdate !== "cursor_update")) {
+    state.history.push({ ...entry, sessionId: forkedId });
+  }
+  save();
+  return { sessionId: forkedId, configOptions: [], availableCommands: [] };
 });
 
 app.onRequest(acp.methods.agent.session.resume, async (ctx) => {
@@ -136,6 +175,17 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
     save();
   }
   update({ sessionUpdate: "state_update", state: "running" });
+  const priorTurns = state.history.filter(
+    (entry) => entry.sessionId === sessionId && entry.update.sessionUpdate === "user_message_chunk",
+  ).length;
+  if (priorTurns > 0) {
+    update({
+      sessionUpdate: "cursor_update",
+      cursorId: `before:${messageId}`,
+      capabilities: { fork: {} },
+      anchor: { type: "user_message", messageId, position: "before" },
+    });
+  }
   update({ sessionUpdate: "user_message_chunk", messageId, content: { type: "text", text: message } });
 
   if (message === "crash") {
@@ -201,7 +251,7 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `tools=${sessionTools.join(",")}; result=${outcome.result?.content?.[0]?.text ?? JSON.stringify(outcome).slice(0, 120)}` } });
   } else {
     update({ sessionUpdate: "tool_call_update", toolCallId: "c1", title: "echo hi", kind: "execute", status: "in_progress" });
-    update({ sessionUpdate: "tool_call_content_chunk", toolCallId: "c1", content: { type: "terminal", text: "hi" } });
+    update({ sessionUpdate: "tool_call_content_chunk", toolCallId: "c1", content: { type: "text", text: "hi" } });
     update({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" });
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "OK" } });
   }

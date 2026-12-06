@@ -66,6 +66,10 @@ export interface InitializeInfo {
   supportsResume: boolean;
   /** The agent can list its sessions for a history view. */
   supportsSessionList: boolean;
+  /** The agent can delete sessions from its history. */
+  supportsDelete: boolean;
+  /** The agent can fork a session (ACP session cursors extension). */
+  supportsFork: boolean;
 }
 
 /** One entry of the agent's session list. */
@@ -100,6 +104,10 @@ export interface AgentApi {
   /** Reattaches to an existing session; with `replay` the agent replays its history first. */
   resumeSession(params: { sessionId: string; cwd: string; replay: boolean }): Promise<{ sessionId: string }>;
   listSessions(params: { cwd?: string; cursor?: string }): Promise<SessionPage>;
+  /** Deletes a session. A session that is already gone counts as deleted. */
+  deleteSession(sessionId: string): Promise<void>;
+  /** Copies a session, optionally only the turns before a cursor. */
+  forkSession(params: { sessionId: string; cwd: string; cursorId?: string }): Promise<{ sessionId: string }>;
   prompt(params: { sessionId: string; prompt: ContentBlock[]; idempotencyKey: string }): Promise<{ messageId: string }>;
   steer(params: { sessionId: string; prompt: ContentBlock[] }): Promise<{ outcome?: string; reason?: string }>;
   cancel(sessionId: string): Promise<void>;
@@ -296,6 +304,8 @@ export class AgentConnection implements AgentApi {
       // `capabilities.session` present means the baseline session methods, including resume and list.
       supportsResume: capabilities.session !== undefined && capabilities.session !== null,
       supportsSessionList: capabilities.session !== undefined && capabilities.session !== null,
+      supportsDelete: session.delete !== undefined && session.delete !== null,
+      supportsFork: session.fork !== undefined && session.fork !== null,
     };
     if (this.mcp && this.mcp.serverNames().length > 0 && !this.info.mcpOverAcp) {
       throw new Error(`"${this.info.agentName}" does not accept MCP servers over the ACP connection.`);
@@ -353,6 +363,29 @@ export class AgentConnection implements AgentApi {
       })),
       nextCursor: result.nextCursor ?? undefined,
     };
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    try {
+      await this.agent.request(acp.methods.agent.session.delete, { sessionId });
+    } catch (error) {
+      // An already deleted (or never existing) session counts as deleted.
+      if ((error as { code?: unknown } | null)?.code === -32002) return;
+      throw error;
+    }
+  }
+
+  async forkSession(params: { sessionId: string; cwd: string; cursorId?: string }): Promise<{ sessionId: string }> {
+    const mcpServers = this.mcp?.declarations() ?? [];
+    const result = await this.agent.request(acp.methods.agent.session.fork, {
+      sessionId: params.sessionId,
+      cwd: params.cwd,
+      ...(mcpServers.length ? { mcpServers } : {}),
+      ...(params.cursorId ? { cursorId: params.cursorId } : {}),
+    } as never);
+    const response = result as unknown as { sessionId?: string };
+    if (!response.sessionId) throw new Error("The agent did not return the forked session.");
+    return { sessionId: response.sessionId };
   }
 
   async prompt(params: { sessionId: string; prompt: ContentBlock[]; idempotencyKey: string }): Promise<{ messageId: string }> {

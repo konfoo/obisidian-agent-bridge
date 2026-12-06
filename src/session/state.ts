@@ -49,6 +49,17 @@ export type SessionEntity = MessageEntity | ToolCallEntity | UnknownEntity;
 
 export type ForegroundState = "unknown" | "running" | "requires_action" | "idle";
 
+/** A position in the session where the agent allows `session/fork`. */
+export interface SessionCursor {
+  cursorId: string;
+  /** The user message this cursor sits in front of, when the anchor names one. */
+  messageId?: string;
+  /** `before` or `after` the anchor entity. */
+  position?: string;
+  /** The agent advertised `fork` for this cursor. */
+  canFork: boolean;
+}
+
 export interface BackgroundItem {
   type: string;
   [key: string]: unknown;
@@ -73,6 +84,10 @@ export interface SessionNotice {
 
 export interface SessionState {
   sessionId: string;
+  /** Working directory the session was opened with. */
+  cwd?: string;
+  /** Forkable positions reported with `cursor_update`, keyed by cursor id. */
+  cursors: Record<string, SessionCursor>;
   /** Entities in first-seen order. An entity's timeline position never changes. */
   entities: SessionEntity[];
   foreground: ForegroundState;
@@ -91,8 +106,16 @@ export interface SessionState {
   rev: number;
 }
 
-export function createSessionState(sessionId: string): SessionState {
-  return { sessionId, entities: [], foreground: "unknown", notices: [], terminals: {}, rev: 0 };
+export function createSessionState(sessionId: string, cwd?: string): SessionState {
+  return { sessionId, ...(cwd ? { cwd } : {}), cursors: {}, entities: [], foreground: "unknown", notices: [], terminals: {}, rev: 0 };
+}
+
+/** The fork cursor directly before `messageId`, if the agent offered one. */
+export function forkCursorBefore(state: SessionState | undefined, messageId: string): SessionCursor | undefined {
+  if (!state) return undefined;
+  return Object.values(state.cursors).find(
+    (cursor) => cursor.canFork && cursor.messageId === messageId && (cursor.position === undefined || cursor.position === "before"),
+  );
 }
 
 export function entityKey(entity: SessionEntity): string {

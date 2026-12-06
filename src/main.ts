@@ -103,8 +103,8 @@ export default class AgentBridgePlugin extends Plugin {
     const controller = new ChatController({
       cwd,
       restoreSessionId: this.settings.restoreLastSession && last?.cwd === cwd ? last.id : undefined,
-      onSessionChanged: (sessionId) => {
-        this.settings.lastSession = { id: sessionId, cwd };
+      onSessionChanged: (sessionId, sessionCwd) => {
+        this.settings.lastSession = { id: sessionId, cwd: sessionCwd };
         void this.saveData(this.settings);
       },
       configOptions: parseKeyValue(this.settings.sessionOptions),
