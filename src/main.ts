@@ -1,4 +1,4 @@
-import { FileSystemAdapter, Notice, Plugin, type App, type PluginManifest, type WorkspaceLeaf } from "obsidian";
+import { FileSystemAdapter, Notice, Plugin, TFile, moment, type App, type PluginManifest, type WorkspaceLeaf } from "obsidian";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { AgentConnection } from "./acp/connection";
@@ -15,11 +15,30 @@ import {
   type AgentBridgeSettings,
 } from "./settings";
 import { parseKeyValue, parseLines, parseServerConfigs } from "./settings-parsers";
-import type { SessionState } from "./session/state";
-import { exportBaseName, exportFolderPath, exportTimestamp } from "./export-path";
+import { textOf, type SessionState } from "./session/state";
+import { type MomentLike, resolveExportDestination } from "./export-template";
 import { sessionToMarkdown, type TranscriptMeta } from "./ui/transcript";
 import { AgentBridgeChatView, VIEW_TYPE_AGENT_BRIDGE } from "./ui/chat-view";
 import { strings } from "./ui/strings";
+
+/** The title used by `{{session}}`; falls back to the first user message. */
+function exportSessionName(state: SessionState): string {
+  const title = state.title?.trim();
+  if (title) return title;
+  const firstUser = state.entities.find(
+    (entity) => entity.kind === "message" && entity.type === "user_message",
+  );
+  const text = firstUser && firstUser.kind === "message" ? textOf(firstUser.content).trim() : "";
+  return text.slice(0, 60) || state.sessionId;
+}
+
+/** Adds ` 2`, ` 3`, ... before the extension. */
+function withNumericSuffix(path: string, suffix: number): string {
+  const slash = path.lastIndexOf("/");
+  const dot = path.lastIndexOf(".");
+  if (dot <= slash) return `${path} ${suffix}`;
+  return `${path.slice(0, dot)} ${suffix}${path.slice(dot)}`;
+}
 
 export default class AgentBridgePlugin extends Plugin {
   override settings: AgentBridgeSettings = DEFAULT_SETTINGS;
@@ -27,6 +46,8 @@ export default class AgentBridgePlugin extends Plugin {
   readonly diagnostic: DiagnosticLog;
 
   private readonly controllers = new Set<ChatController>();
+  private autoExporting = false;
+  private readonly autoExportQueue = new Set<ChatController>();
 
   constructor(app: App, manifest: PluginManifest) {
     super(app, manifest);
@@ -137,6 +158,7 @@ export default class AgentBridgePlugin extends Plugin {
           clientInfo,
           bridge,
         ),
+      onTurnEnd: () => void this.autoExportTranscript(controller),
       onDispose: () => this.controllers.delete(controller),
     });
     this.controllers.add(controller);
@@ -167,19 +189,98 @@ export default class AgentBridgePlugin extends Plugin {
     return bridge;
   }
 
-  /** Writes the conversation as a Markdown note in the configured vault folder. */
-  async exportTranscript(state: SessionState, meta: TranscriptMeta = {}): Promise<string> {
-    const folder = exportFolderPath(this.settings.exportFolder);
-    await this.ensureVaultFolder(folder);
-    const markdown = sessionToMarkdown(state, meta);
-    const stamp = exportTimestamp(new Date());
-    const base = `${stamp} ${exportBaseName(state.title ?? "")}`;
-    let path = `${folder}/${base}.md`;
-    for (let suffix = 2; this.app.vault.getAbstractFileByPath(path); suffix += 1) {
-      path = `${folder}/${base} ${suffix}.md`;
+  /** The title of the conversation in this plugin's views, for settings previews. */
+  currentSessionTitle(): string | undefined {
+    for (const controller of this.controllers) {
+      const state = controller.current.session;
+      if (state) return exportSessionName(state);
     }
-    await this.app.vault.create(path, markdown);
+    return undefined;
+  }
+
+  /** Writes the conversation as a Markdown note in the configured vault folder. */
+  async exportTranscript(
+    state: SessionState,
+    meta: TranscriptMeta = {},
+    options: { auto?: boolean } = {},
+  ): Promise<string> {
+    const auto = options.auto === true;
+    this.settings.exportedSessions ??= {};
+    const cached = this.settings.exportedSessions[state.sessionId];
+    const templatesMatch = cached
+      && cached.folder === this.settings.exportFolder
+      && cached.filename === this.settings.exportFilename;
+
+    const context = {
+      date: new Date(),
+      session: exportSessionName(state),
+      moment: (value: Date): MomentLike => (moment as unknown as (input: Date) => MomentLike)(value),
+    };
+    const destination = resolveExportDestination(this.settings.exportFolder, this.settings.exportFilename, context);
+    if (destination.errors.length > 0) throw new Error(destination.errors.join(" "));
+
+    const markdown = sessionToMarkdown(state, { ...meta, exportedAt: context.date });
+    if (auto && cached && templatesMatch) {
+      const existing = this.app.vault.getAbstractFileByPath(cached.path);
+      if (existing instanceof TFile) {
+        await this.app.vault.modify(existing, markdown);
+        return cached.path;
+      }
+      await this.ensureVaultFolder(cached.path.slice(0, cached.path.lastIndexOf("/")));
+      await this.app.vault.create(cached.path, markdown);
+      return cached.path;
+    }
+
+    await this.ensureVaultFolder(destination.folder);
+    let path = destination.path;
+    const existing = this.app.vault.getAbstractFileByPath(path);
+    if (auto) {
+      if (existing instanceof TFile) await this.app.vault.modify(existing, markdown);
+      else await this.app.vault.create(path, markdown);
+    } else {
+      for (let suffix = 2; this.app.vault.getAbstractFileByPath(path); suffix += 1) {
+        path = withNumericSuffix(destination.path, suffix);
+      }
+      await this.app.vault.create(path, markdown);
+    }
+
+    this.settings.exportedSessions[state.sessionId] = {
+      path,
+      folder: this.settings.exportFolder,
+      filename: this.settings.exportFilename,
+    };
+    const keys = Object.keys(this.settings.exportedSessions);
+    for (const key of keys.slice(0, Math.max(0, keys.length - 200))) delete this.settings.exportedSessions[key];
+    await this.saveData(this.settings);
     return path;
+  }
+
+  /** Auto-exports after a turn, updating one note per session. */
+  async autoExportTranscript(controller: ChatController): Promise<void> {
+    if (!this.settings.exportAuto) return;
+    const state = controller.current.session;
+    if (!state) return;
+    if (this.autoExporting) {
+      this.autoExportQueue.add(controller);
+      return;
+    }
+    this.autoExporting = true;
+    try {
+      await this.exportTranscript(
+        state,
+        { agentName: controller.current.agent?.name, agentVersion: controller.current.agent?.version },
+        { auto: true },
+      );
+    } catch (error) {
+      new Notice(`${strings.export.failed} ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.autoExporting = false;
+      const [next] = this.autoExportQueue;
+      if (next) {
+        this.autoExportQueue.delete(next);
+        void this.autoExportTranscript(next);
+      }
+    }
   }
 
   private async ensureVaultFolder(path: string): Promise<void> {
@@ -220,7 +321,8 @@ export default class AgentBridgePlugin extends Plugin {
   }
 
   private async loadSettings(): Promise<void> {
-    this.settings = { ...DEFAULT_SETTINGS, ...((await this.loadData()) as Partial<AgentBridgeSettings> | null) };
+    const data = (await this.loadData()) as Partial<AgentBridgeSettings> | null;
+    this.settings = { ...DEFAULT_SETTINGS, exportedSessions: {}, ...data };
   }
 
   private async openDiagnostics(): Promise<void> {

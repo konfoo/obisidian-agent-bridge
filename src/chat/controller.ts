@@ -149,6 +149,8 @@ export interface ChatControllerOptions {
   restoreSessionId?: string;
   /** Called whenever the active session changes, so the caller can remember it. */
   onSessionChanged?: (sessionId: string, cwd: string) => void;
+  /** Called after foreground work ends and the conversation becomes idle. */
+  onTurnEnd?: () => void;
 }
 
 /**
@@ -686,7 +688,10 @@ export class ChatController {
     const session = applySessionUpdate(parent, update);
     this.patch({ session });
     this.pruneAcceptedInputs(session);
-    if (session.foreground === "idle" && parent.foreground !== "idle") this.flushQueue();
+    if (session.foreground === "idle" && parent.foreground !== "idle") {
+      if (parent.foreground === "running" || parent.foreground === "requires_action") this.options.onTurnEnd?.();
+      this.flushQueue();
+    }
   }
 
   /**

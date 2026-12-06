@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { AgentConnection, type AgentHandlers, type ConnectionStatus } from "../src/acp/connection";
-import { ChatController, type ChatSnapshot } from "../src/chat/controller";
+import { ChatController, type ChatControllerOptions, type ChatSnapshot } from "../src/chat/controller";
 import { textOf, type MessageEntity } from "../src/session/state";
 
 const isAgentMessage = (entity: unknown): entity is MessageEntity =>
@@ -17,7 +17,7 @@ interface Harness {
   sent: unknown[];
 }
 
-function createHarness(agentArgs: string[] = []): Harness {
+function createHarness(agentArgs: string[] = [], options: Partial<ChatControllerOptions> = {}): Harness {
   const statuses: ConnectionStatus[] = [];
   const received: unknown[] = [];
   const sent: unknown[] = [];
@@ -25,6 +25,7 @@ function createHarness(agentArgs: string[] = []): Harness {
   const controller = new ChatController({
     cwd: "/tmp",
     newId: () => `id-${++counter}`,
+    ...options,
     createAgent: (handlers: AgentHandlers) =>
       new AgentConnection(
         { command: process.execPath, args: [FAKE_AGENT, ...agentArgs], env: process.env },
@@ -161,6 +162,23 @@ describe("chat controller over a real stdio connection", () => {
         (snapshot) => snapshot.session?.foreground === "running",
       );
       expect(running.inputs.some((input) => input.label === "hello")).toBe(false);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+
+  it("notifies when a turn ends, once per active turn", async () => {
+    let turns = 0;
+    const { controller } = createHarness([], { onTurnEnd: () => { turns += 1; } });
+    try {
+      await controller.start();
+      await controller.send("first");
+      await waitFor(() => controller.current, isIdle);
+      expect(turns).toBe(1);
+      await controller.send("second");
+      await waitFor(() => controller.current, isIdle);
+      expect(turns).toBe(2);
     } finally {
       controller.dispose();
     }

@@ -1,5 +1,5 @@
 import { getToolUiResourceUri } from "@modelcontextprotocol/ext-apps/app-bridge";
-import { Component, ItemView, MarkdownRenderer, Notice, Platform, setIcon, setTooltip, type WorkspaceLeaf } from "obsidian";
+import { Component, ItemView, MarkdownRenderer, Notice, Platform, TFile, setIcon, setTooltip, type WorkspaceLeaf } from "obsidian";
 import { DEMO_SERVER_NAME, DEMO_TOOL_NAME } from "../apps/demo-server";
 import { type AppHostHooks, type AppInstance, type AppMountRequest, mountApp } from "../apps/host";
 import { uiResourceFromReadResult } from "../apps/sandbox";
@@ -11,7 +11,7 @@ import { type ContentBlock, entityKey, forkCursorBefore, textOf, type SessionEnt
 import { copyText } from "./clipboard";
 import { isDiffBlock, renderDiffBlock } from "./diff";
 import { turnMarkdown } from "./transcript";
-import { ConfirmModal, ConsentModal, type ConsentRequest, ElicitationModal, SessionHistoryModal } from "./modals";
+import { ConfirmModal, ConsentModal, type ConsentRequest, ElicitationModal, FileAttachmentModal, SessionHistoryModal } from "./modals";
 import { strings } from "./strings";
 
 export const VIEW_TYPE_AGENT_BRIDGE = "agent-bridge-chat";
@@ -102,6 +102,7 @@ export class AgentBridgeChatView extends ItemView {
   private permissionKey?: number;
   private shownElicitationKey?: number;
   private inputsSignature = "";
+  private mentionOpen = false;
   private attachments: Attachment[] = [];
   private stickToBottom = true;
   /** Tool calls whose App should be shown, keyed by tool call id. */
@@ -317,10 +318,11 @@ export class AgentBridgeChatView extends ItemView {
     setIcon(this.sendButton, "send");
     const actions = composer.createDiv({ cls: "agent-bridge-composer-actions" });
     const attachNote = actions.createEl("button", { cls: "agent-bridge-button", text: strings.input.attachNote });
+    setTooltip(attachNote, strings.input.attachHint);
     const attachSelection = actions.createEl("button", { cls: "agent-bridge-button", text: strings.input.attachSelection });
 
     this.registerDomEvent(this.inputEl, "keydown", (event) => this.onKeydown(event));
-    this.registerDomEvent(this.inputEl, "input", () => this.resizeInput());
+    this.registerDomEvent(this.inputEl, "input", () => this.onInput());
     this.registerDomEvent(this.scrollerEl, "scroll", () => {
       this.stickToBottom = this.scrollerEl.scrollHeight - this.scrollerEl.scrollTop - this.scrollerEl.clientHeight < 80;
     });
@@ -635,18 +637,21 @@ export class AgentBridgeChatView extends ItemView {
     }
     if (entity.type === "agent_message" && text.trim()) {
       const actions = el.createDiv({ cls: "agent-bridge-message-actions is-agent" });
-      const copy = actions.createEl("button", { cls: "agent-bridge-copy-icon", attr: { "aria-label": strings.copy.message } });
+      const copy = actions.createEl("button", { cls: "agent-bridge-action-icon", attr: { "aria-label": strings.copy.message } });
       setIcon(copy, "copy");
       setTooltip(copy, strings.copy.message);
       copy.addEventListener("click", () => void this.copyWithNotice(text, strings.copy.messageDone));
     }
     if (entity.type === "user_message") {
       const actions = el.createDiv({ cls: "agent-bridge-message-actions" });
-      const copy = actions.createEl("button", { cls: "agent-bridge-copy", text: strings.copy.turn });
+      const copy = actions.createEl("button", { cls: "agent-bridge-action-icon", attr: { "aria-label": strings.copy.turn } });
+      setIcon(copy, "copy");
+      setTooltip(copy, strings.copy.turn);
       copy.addEventListener("click", () => this.copyTurn(entity.id));
       const cursorId = this.forkCursorFor(snapshot, entity);
       if (cursorId) {
-        const fork = actions.createEl("button", { cls: "agent-bridge-fork", text: strings.action.fork });
+        const fork = actions.createEl("button", { cls: "agent-bridge-action-icon", attr: { "aria-label": strings.history.fork } });
+        setIcon(fork, "git-branch");
         setTooltip(fork, strings.history.forkAtMessage);
         fork.addEventListener("click", () => this.forkAt(cursorId));
       }
@@ -967,8 +972,51 @@ export class AgentBridgeChatView extends ItemView {
       new Notice(strings.input.noActiveNote);
       return;
     }
-    const text = await this.app.vault.cachedRead(file);
-    this.addAttachment(file.basename, file.path, text);
+    await this.attachFile(file);
+  }
+
+  private async attachFile(file: TFile): Promise<void> {
+    try {
+      const text = await this.app.vault.cachedRead(file);
+      this.addAttachment(file.basename, file.path, text);
+      this.inputEl.focus();
+    } catch (error) {
+      new Notice(`${strings.input.attachmentFailed} ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private onInput(): void {
+    this.resizeInput();
+    if (this.mentionOpen) return;
+    const position = this.inputEl.selectionStart ?? this.inputEl.value.length;
+    if (position !== this.inputEl.selectionEnd) return;
+    if (position <= 0 || this.inputEl.value[position - 1] !== "@") return;
+    this.openFileMention(position - 1, position);
+  }
+
+  private openFileMention(start: number, end: number): void {
+    if (!this.controller?.current.embeddedContext) {
+      new Notice(strings.input.attachmentsUnsupported);
+      return;
+    }
+    this.mentionOpen = true;
+    const removeTrigger = () => {
+      const value = this.inputEl.value;
+      if (value.slice(start, end) === "@") {
+        this.inputEl.value = value.slice(0, start) + value.slice(end);
+        this.inputEl.setSelectionRange(start, start);
+      }
+      this.resizeInput();
+      this.mentionOpen = false;
+    };
+    new FileAttachmentModal(
+      this.app,
+      (file) => {
+        removeTrigger();
+        void this.attachFile(file);
+      },
+      removeTrigger,
+    ).open();
   }
 
   private async attachSelection(): Promise<void> {

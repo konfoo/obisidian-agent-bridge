@@ -1,4 +1,4 @@
-import { App, Modal, Notice, Setting, moment } from "obsidian";
+import { App, FuzzySuggestModal, Modal, Notice, Setting, TFile, moment } from "obsidian";
 import type { SessionPage, SessionSummary } from "../acp/connection";
 import type { ElicitationFormRequest, ElicitationProperty, ElicitationResponse } from "../acp/connection";
 import { strings } from "./strings";
@@ -427,5 +427,37 @@ export class SessionHistoryModal extends Modal {
         })();
       },
     ).open();
+  }
+}
+
+/** Vault note picker used by the composer's `@` trigger. */
+export class FileAttachmentModal extends FuzzySuggestModal<TFile> {
+  private chosen = false;
+
+  constructor(
+    app: App,
+    private readonly onChoose: (file: TFile) => void,
+    private readonly onCancel: () => void,
+  ) {
+    super(app);
+    this.setPlaceholder(strings.input.mentionPlaceholder);
+  }
+
+  override getItems(): TFile[] {
+    return this.app.vault.getMarkdownFiles().sort((left, right) => right.stat.mtime - left.stat.mtime);
+  }
+
+  override getItemText(file: TFile): string {
+    return file.path;
+  }
+
+  override onChooseItem(file: TFile): void {
+    this.chosen = true;
+    this.onChoose(file);
+  }
+
+  override onClose(): void {
+    super.onClose();
+    if (!this.chosen) this.onCancel();
   }
 }

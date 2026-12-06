@@ -688,21 +688,24 @@
   -webkit-user-select: text;
 }
 
-.agent-bridge-copy,
-.agent-bridge-fork {
+.agent-bridge-action-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--size-4-5);
+  height: var(--size-4-5);
+  padding: 0;
   border: none;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-  padding: var(--size-2-1) var(--size-2-2);
   border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-faint);
   cursor: pointer;
+  --icon-size: var(--icon-s);
 }
 
-.agent-bridge-copy:hover,
-.agent-bridge-fork:hover {
-  color: var(--text-normal);
+.agent-bridge-action-icon:hover {
   background: var(--background-modifier-hover);
+  color: var(--text-normal);
 }
 
 .agent-bridge-message-actions.is-agent {
@@ -715,26 +718,6 @@
 .agent-bridge-entity:hover .agent-bridge-message-actions.is-agent,
 .agent-bridge-message-actions.is-agent:focus-within {
   opacity: 1;
-}
-
-.agent-bridge-copy-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--size-4-4);
-  height: var(--size-4-4);
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-s);
-  background: transparent;
-  color: var(--text-faint);
-  cursor: pointer;
-  --icon-size: var(--icon-s);
-}
-
-.agent-bridge-copy-icon:hover {
-  background: var(--background-modifier-hover);
-  color: var(--text-normal);
 }
 
 .agent-bridge-message-body pre {

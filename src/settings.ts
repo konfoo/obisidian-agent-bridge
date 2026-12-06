@@ -1,7 +1,13 @@
-import { App, PluginSettingTab, type SettingDefinitionItem } from "obsidian";
+import { App, PluginSettingTab, Setting, moment, type SettingDefinitionItem, type SettingGroup } from "obsidian";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type AgentBridgePlugin from "./main";
+import {
+  type MomentLike,
+  DEFAULT_EXPORT_FILENAME,
+  DEFAULT_EXPORT_FOLDER,
+  resolveExportDestination,
+} from "./export-template";
 
 export interface AgentBridgeSettings {
   /** Executable that speaks ACP v2 over stdio. */
@@ -25,8 +31,14 @@ export interface AgentBridgeSettings {
   autoReconnect: boolean;
   /** Reopens the session used last time when a view starts. */
   restoreLastSession: boolean;
-  /** Vault folder where exported Markdown transcripts are written. */
+  /** Vault folder template where exported Markdown transcripts are written. */
   exportFolder: string;
+  /** File name template, relative to `exportFolder`. */
+  exportFilename: string;
+  /** Writes an updated Markdown file when a turn ends. */
+  exportAuto: boolean;
+  /** Auto-export file per session, so later turns update the same note. */
+  exportedSessions?: Record<string, { path: string; folder: string; filename: string }>;
   /** Remembered session, used with `restoreLastSession`. */
   lastSession?: { id: string; cwd: string };
   /** Automatic reconnect attempts before waiting for the user. */
@@ -34,6 +46,9 @@ export interface AgentBridgeSettings {
   /** Development only. Runs the in-app self-test when the plugin loads. */
   selfTestOnLoad?: boolean;
 }
+
+const EXPORT_FOLDER_NAME = "出力先フォルダー";
+const EXPORT_FILENAME_NAME = "ファイル名";
 
 export const DEFAULT_WORKSPACE_DIR = join(homedir(), "Documents", "agent-bridge");
 
@@ -50,7 +65,10 @@ export const DEFAULT_SETTINGS: AgentBridgeSettings = {
   autoReconnect: true,
   autoReconnectMaxAttempts: 6,
   restoreLastSession: true,
-  exportFolder: "Agent Bridge",
+  exportFolder: DEFAULT_EXPORT_FOLDER,
+  exportFilename: DEFAULT_EXPORT_FILENAME,
+  exportAuto: false,
+  exportedSessions: {},
 };
 
 export class AgentBridgeSettingTab extends PluginSettingTab {
@@ -59,6 +77,65 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
     private readonly plugin: AgentBridgePlugin,
   ) {
     super(app, plugin);
+  }
+
+  private templateContext() {
+    return {
+      date: new Date(),
+      session: this.plugin.currentSessionTitle() ?? "Session",
+      moment: (value: Date): MomentLike => (moment as unknown as (input: Date) => MomentLike)(value),
+    };
+  }
+
+  private validateTemplate(kind: "folder" | "filename", value: string): string | void {
+    const destination = resolveExportDestination(
+      kind === "folder" ? value : this.plugin.settings.exportFolder,
+      kind === "filename" ? value : this.plugin.settings.exportFilename,
+      this.templateContext(),
+    );
+    const prefix = kind === "folder" ? "フォルダー: " : "ファイル名: ";
+    return destination.errors.find((error) => error.startsWith(prefix))?.slice(prefix.length);
+  }
+
+  private renderExportPreview(setting: Setting, group: SettingGroup): () => void {
+    setting.setName("保存先のプレビュー");
+    setting.descEl.addClass("agent-bridge-export-preview");
+    const inputs: HTMLInputElement[] = [];
+    const update = () => {
+      const folder = inputs[0]?.value ?? this.plugin.settings.exportFolder;
+      const filename = inputs[1]?.value ?? this.plugin.settings.exportFilename;
+      const destination = resolveExportDestination(folder, filename, this.templateContext());
+      setting.descEl.empty();
+      if (destination.errors.length > 0) {
+        setting.descEl.createDiv({ cls: "agent-bridge-export-error", text: destination.errors[0] });
+      }
+      setting.descEl.createDiv({ cls: "agent-bridge-export-preview-row", text: `フォルダー: ${destination.folder}` });
+      setting.descEl.createDiv({
+        cls: "agent-bridge-export-preview-row",
+        text: `ファイル名: ${destination.filename || "（未設定）"}`,
+      });
+    };
+
+    const attach = () => {
+      const rows = [...group.listEl.querySelectorAll<HTMLElement>(".setting-item")];
+      const find = (name: string) =>
+        rows.find((row) => row.querySelector(".setting-item-name")?.textContent === name)?.querySelector<HTMLInputElement>("input");
+      const folderInput = find(EXPORT_FOLDER_NAME);
+      const filenameInput = find(EXPORT_FILENAME_NAME);
+      if (folderInput) inputs[0] = folderInput;
+      if (filenameInput) inputs[1] = filenameInput;
+      for (const input of inputs) input.addEventListener("input", update);
+      update();
+    };
+
+    const timer = window.setTimeout(attach, 0);
+    const interval = window.setInterval(update, 30_000);
+    update();
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+      for (const input of inputs) input.removeEventListener("input", update);
+    };
   }
 
   override getSettingDefinitions(): SettingDefinitionItem<keyof AgentBridgeSettings>[] {
@@ -89,9 +166,31 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
         heading: "チャット履歴",
         items: [
           {
-            name: "Markdown の出力先",
-            desc: "Vault 内のフォルダーです。空欄なら Agent Bridge に書き出します。",
-            control: { type: "text", key: "exportFolder" },
+            name: "自動で書き出す",
+            desc: "ターンが終わるたびに、同じ会話の Markdown を更新します。",
+            control: { type: "toggle", key: "exportAuto" },
+          },
+          {
+            name: EXPORT_FOLDER_NAME,
+            desc: "Vault 内のフォルダーです。{{date}}、{{session}} と / を使えます。空欄なら Agent Bridge です。使用できない文字は - に置き換えます。",
+            control: {
+              type: "text",
+              key: "exportFolder",
+              validate: (value) => this.validateTemplate("folder", value),
+            },
+          },
+          {
+            name: EXPORT_FILENAME_NAME,
+            desc: "既定は {{date:YYYY-MM-DD_HH:mm}}_{{session}}.md です。{{date+1d:...}} や {{date<startOf=week>:...}} も使えます。使用できない文字（: など）は - に置き換えます。",
+            control: {
+              type: "text",
+              key: "exportFilename",
+              validate: (value) => this.validateTemplate("filename", value),
+            },
+          },
+          {
+            name: "保存先のプレビュー",
+            render: (setting, group) => this.renderExportPreview(setting, group),
           },
         ],
       },
