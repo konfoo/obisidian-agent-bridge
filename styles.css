@@ -634,3 +634,33 @@
     opacity: 0.35;
   }
 }
+
+/* Session history */
+
+.agent-bridge-history {
+  max-height: 50vh;
+  overflow: auto;
+  margin-top: var(--size-2-2);
+}
+
+.agent-bridge-history .setting-item {
+  padding: var(--size-2-2) 0;
+}
+
+.agent-bridge-history-empty {
+  padding: var(--size-4-2) 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.agent-bridge-history-footer {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--size-2-2);
+}
+
+.agent-bridge-confirm-message {
+  margin: var(--size-2-2) 0 var(--size-4-2);
+  color: var(--text-normal);
+  white-space: pre-wrap;
+}

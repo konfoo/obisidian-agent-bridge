@@ -9,7 +9,7 @@ import type AgentBridgePlugin from "../main";
 import type { AgentToolCall } from "../mcp/bridge";
 import { type ContentBlock, entityKey, textOf, type SessionEntity } from "../session/state";
 import { isDiffBlock, renderDiffBlock } from "./diff";
-import { ConsentModal, type ConsentRequest, ElicitationModal } from "./modals";
+import { ConsentModal, type ConsentRequest, ElicitationModal, SessionHistoryModal } from "./modals";
 import { strings } from "./strings";
 
 export const VIEW_TYPE_AGENT_BRIDGE = "agent-bridge-chat";
@@ -203,6 +203,20 @@ export class AgentBridgeChatView extends ItemView {
     return this.controller?.reconnect() ?? Promise.resolve();
   }
 
+  /** Shows the agent's session history and opens a chosen session. */
+  openHistory(): void {
+    const controller = this.controller;
+    if (!controller) return;
+    new SessionHistoryModal(this.app, {
+      cwd: controller.cwd,
+      currentSessionId: controller.current.session?.sessionId,
+      running: isForegroundActive(controller.current.session),
+      list: (params) => controller.listSessions(params),
+      choose: (sessionId) => controller.restoreSession(sessionId),
+      failureDetail: () => controller.current.detail ?? strings.history.failed,
+    }).open();
+  }
+
   private buildDom(): void {
     const root = this.contentEl;
     root.empty();
@@ -214,6 +228,9 @@ export class AgentBridgeChatView extends ItemView {
     this.stopButton = toolbar.createEl("button", { cls: "clickable-icon agent-bridge-toolbar-button", attr: { "aria-label": strings.action.stop } });
     setIcon(this.stopButton, "square");
     this.stopButton.addEventListener("click", () => void this.cancel());
+    const historyButton = toolbar.createEl("button", { cls: "clickable-icon", attr: { "aria-label": strings.history.heading } });
+    setIcon(historyButton, "history");
+    historyButton.addEventListener("click", () => this.openHistory());
     const newButton = toolbar.createEl("button", { cls: "clickable-icon", attr: { "aria-label": strings.action.newSession } });
     setIcon(newButton, "rotate-cw");
     newButton.addEventListener("click", () => void this.newSession());
@@ -288,6 +305,9 @@ export class AgentBridgeChatView extends ItemView {
     if (snapshot.phase === "error") {
       text = strings.status.disconnected;
       state = "error";
+    } else if (snapshot.phase === "restoring") {
+      text = strings.status.restoring;
+      state = "connecting";
     } else if (snapshot.phase === "reconnecting") {
       text = strings.status.reconnecting;
       state = "connecting";

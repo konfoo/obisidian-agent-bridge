@@ -16,7 +16,7 @@ const log = args.has("--log") ? (line) => process.stderr.write(`${line}\n`) : ()
 // A test can make every new process fail immediately by creating this file.
 if (process.env.FAKE_AGENT_CRASH_FILE && existsSync(process.env.FAKE_AGENT_CRASH_FILE)) process.exit(6);
 
-const emptyState = () => ({ sessions: [], history: [], prompts: {}, nextSession: 1, nextMessage: 1 });
+const emptyState = () => ({ sessions: [], history: [], prompts: {}, titles: {}, sessionCwds: {}, nextSession: 1, nextMessage: 1 });
 let state = emptyState();
 if (statePath && existsSync(statePath) && !forgetSessions) {
   try {
@@ -61,6 +61,7 @@ app.onRequest(acp.methods.agent.auth.status, (ctx) => {
 app.onRequest(acp.methods.agent.session.new, async (ctx) => {
   const sessionId = `s${state.nextSession++}`;
   state.sessions.push(sessionId);
+  state.sessionCwds[sessionId] = ctx.params.cwd;
   currentSession = sessionId;
   save();
   const declared = (ctx.params.mcpServers ?? []).find((server) => server.type === "acp");
@@ -71,6 +72,18 @@ app.onRequest(acp.methods.agent.session.new, async (ctx) => {
     sessionTools = (await ctx.client.request("mcp/message", { serverId: declared.serverId, requestId: "r-list", method: "tools/list", params: { _meta: meta } })).result?.tools?.map((tool) => tool.name) ?? [];
   }
   return { sessionId, configOptions: [], availableCommands: [] };
+});
+
+app.onRequest(acp.methods.agent.session.list, (ctx) => {
+  const sessions = state.sessions
+    .filter((id) => !ctx.params.cwd || state.sessionCwds[id] === ctx.params.cwd)
+    .map((id) => ({
+      sessionId: id,
+      cwd: state.sessionCwds[id] ?? "/tmp",
+      title: state.titles[id] ?? null,
+      updatedAt: new Date().toISOString(),
+    }));
+  return { sessions };
 });
 
 app.onRequest(acp.methods.agent.session.resume, async (ctx) => {
@@ -116,6 +129,7 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
 
   if (message === "exit") process.exit(3);
 
+  if (!state.titles[sessionId]) state.titles[sessionId] = message.slice(0, 60);
   const messageId = recordMessage(message);
   if (idempotencyKey) {
     state.prompts[idempotencyKey] = messageId;

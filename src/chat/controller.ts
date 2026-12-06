@@ -3,8 +3,10 @@ import {
   type AgentHandlers,
   type ElicitationFormRequest,
   type ElicitationResponse,
+  type InitializeInfo,
   type PermissionRequest,
   type PermissionResponse,
+  type SessionPage,
   describeError,
 } from "../acp/connection";
 import { createSessionState, type ContentBlock, type ForegroundState, type SessionState, type SessionUpdate } from "../session/state";
@@ -73,7 +75,7 @@ export interface PendingElicitation {
   request: ElicitationFormRequest;
 }
 
-export type Phase = "idle" | "connecting" | "ready" | "reconnecting" | "error";
+export type Phase = "idle" | "connecting" | "ready" | "restoring" | "reconnecting" | "error";
 
 export interface ChatSnapshot {
   phase: Phase;
@@ -85,6 +87,8 @@ export interface ChatSnapshot {
   embeddedContext: boolean;
   /** The agent can resume an existing session after a reconnect. */
   supportsResume: boolean;
+  /** The agent can list its sessions. */
+  supportsSessionList: boolean;
   /** The agent is replaying history after a reconnect. */
   replaying: boolean;
   session?: SessionState;
@@ -137,6 +141,10 @@ export interface ChatControllerOptions {
   mcp?: McpBridge;
   /** Retries a lost connection automatically with exponential backoff. */
   autoReconnect?: Partial<AutoReconnectOptions>;
+  /** Session to reopen on start instead of creating a new one. */
+  restoreSessionId?: string;
+  /** Called whenever the active session changes, so the caller can remember it. */
+  onSessionChanged?: (sessionId: string) => void;
 }
 
 /**
@@ -152,6 +160,7 @@ export class ChatController {
     steeringSupported: false,
     embeddedContext: false,
     supportsResume: false,
+    supportsSessionList: false,
     replaying: false,
     subagents: [],
     previousSessions: [],
@@ -194,6 +203,10 @@ export class ChatController {
 
   get bridge(): McpBridge | undefined {
     return this.options.mcp;
+  }
+
+  get cwd(): string {
+    return this.options.cwd;
   }
 
   /** Stops a subagent's current work. Returns false when the child cannot be cancelled. */
@@ -245,6 +258,7 @@ export class ChatController {
         steeringSupported: info.steeringSupported,
         embeddedContext: info.embeddedContext,
         supportsResume: info.supportsResume,
+        supportsSessionList: info.supportsSessionList,
       });
 
       if (info.supportsResume) {
@@ -280,6 +294,34 @@ export class ChatController {
     } finally {
       this.reconnecting = false;
     }
+  }
+
+  /** Lists the agent's sessions, for a history view. */
+  async listSessions(params: { cwd?: string; cursor?: string } = {}): Promise<SessionPage> {
+    if (!this.agent || !this.snapshot.supportsSessionList) return { sessions: [] };
+    return this.agent.listSessions(params);
+  }
+
+  /**
+   * Opens a session the agent already knows and replays its history. The
+   * previous transcript stays visible if the session cannot be loaded.
+   */
+  async restoreSession(sessionId: string): Promise<boolean> {
+    const agent = this.agent;
+    if (!agent || this.snapshot.phase !== "ready") return false;
+    const previous = this.snapshot.session;
+    if (previous?.sessionId === sessionId) return true;
+
+    this.patch({ phase: "restoring", detail: "履歴を読み込んでいます…" });
+    const restored = await this.resumeInto(sessionId, previous);
+    if (!restored) {
+      this.patch({ phase: "ready", detail: "履歴を読み込めませんでした。", replaying: false });
+      return false;
+    }
+    this.patch({ phase: "ready", detail: undefined, replaying: false, inputs: [] });
+    this.options.onSessionChanged?.(sessionId);
+    if (previous) void agent.closeSession(previous.sessionId).catch(() => undefined);
+    return true;
   }
 
   /** Stops waiting for an automatic reconnect. */
@@ -324,13 +366,16 @@ export class ChatController {
     const agent = this.options.createAgent(this.handlers());
     this.agent = agent;
     this.patch({ phase: "connecting", detail: undefined });
+    let info: InitializeInfo;
     try {
-      const info = await agent.connect();
+      info = await agent.connect();
       this.patch({
         phase: "ready",
         agent: { name: info.agentName, version: info.agentVersion },
         steeringSupported: info.steeringSupported,
         embeddedContext: info.embeddedContext,
+        supportsResume: info.supportsResume,
+        supportsSessionList: info.supportsSessionList,
       });
     } catch (error) {
       this.reportFatal(describeError(error));
@@ -343,6 +388,17 @@ export class ChatController {
         if (this.authSeq === authSeq) this.patch({ authState: status.state });
       })
       .catch(() => undefined);
+
+    if (this.options.restoreSessionId && info.supportsResume) {
+      const restored = await this.resumeInto(this.options.restoreSessionId, undefined);
+      if (restored) {
+        this.options.onSessionChanged?.(this.options.restoreSessionId);
+        return;
+      }
+      await this.openSession();
+      this.patch({ detail: "前回の会話を復元できなかったため、新しい会話を開始しました。" });
+      return;
+    }
     await this.openSession();
   }
 
@@ -467,6 +523,24 @@ export class ChatController {
     };
   }
 
+  /** Reattaches to a session and replays its history into a fresh transcript. */
+  private async resumeInto(sessionId: string, previous: SessionState | undefined): Promise<boolean> {
+    const agent = this.agent;
+    if (!agent) return false;
+    this.replayCompleted = false;
+    this.subagents.clear();
+    this.patch({ session: createSessionState(sessionId), subagents: [], replaying: true });
+    try {
+      await agent.resumeSession({ sessionId, cwd: this.options.cwd, replay: true });
+      if (!this.replayCompleted) throw new Error("履歴の再生が完了しませんでした。");
+      this.patch({ replaying: false });
+      return true;
+    } catch {
+      this.patch({ replaying: false, ...(previous ? { session: previous } : { session: undefined }) });
+      return false;
+    }
+  }
+
   private async openSession(): Promise<void> {
     const agent = this.agent;
     if (!agent) return;
@@ -474,6 +548,7 @@ export class ChatController {
     try {
       const { sessionId } = await agent.newSession({ cwd: this.options.cwd, configOptions: this.options.configOptions });
       this.patch({ session: createSessionState(sessionId), subagents: [] });
+      this.options.onSessionChanged?.(sessionId);
     } catch (error) {
       // For example -32000 when the agent needs the user to sign in.
       this.patch({ detail: describeError(error) });

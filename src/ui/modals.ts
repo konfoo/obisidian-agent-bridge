@@ -1,4 +1,5 @@
-import { App, Modal, Setting } from "obsidian";
+import { App, Modal, Notice, Setting, moment } from "obsidian";
+import type { SessionPage, SessionSummary } from "../acp/connection";
 import type { ElicitationFormRequest, ElicitationProperty, ElicitationResponse } from "../acp/connection";
 import { strings } from "./strings";
 
@@ -171,5 +172,189 @@ export class ConsentModal extends Modal {
     this.resolved = true;
     this.close();
     this.onDecide(approved, approved && this.remember);
+  }
+}
+
+export class ConfirmModal extends Modal {
+  private resolved = false;
+
+  constructor(
+    app: App,
+    private readonly request: { title: string; message: string; confirmLabel: string; cancelLabel: string },
+    private readonly onDecide: (confirmed: boolean) => void,
+  ) {
+    super(app);
+  }
+
+  override onOpen(): void {
+    this.setTitle(this.request.title);
+    this.contentEl.createDiv({ cls: "agent-bridge-confirm-message", text: this.request.message });
+    new Setting(this.contentEl)
+      .addButton((button) => button.setButtonText(this.request.cancelLabel).onClick(() => this.finish(false)))
+      .addButton((button) => button.setButtonText(this.request.confirmLabel).setCta().onClick(() => this.finish(true)));
+  }
+
+  override onClose(): void {
+    if (!this.resolved) this.finish(false);
+  }
+
+  private finish(confirmed: boolean): void {
+    this.resolved = true;
+    this.close();
+    this.onDecide(confirmed);
+  }
+}
+
+export interface SessionHistoryDeps {
+  cwd: string;
+  currentSessionId?: string;
+  running: boolean;
+  list(params: { cwd?: string; cursor?: string }): Promise<SessionPage>;
+  /** Opens the session; returns false when it could not be restored. */
+  choose(sessionId: string): Promise<boolean>;
+  /** Message to show when `choose` fails. */
+  failureDetail(): string;
+}
+
+/**
+ * Lists the sessions the agent knows about (its own history, not a plugin-side
+ * copy) and opens one by replaying it.
+ */
+type MomentLike = { fromNow(): string };
+
+/** Relative time using the moment instance Obsidian provides. */
+function relativeTime(iso: string): string {
+  try {
+    return (moment as unknown as (value: string) => MomentLike)(iso).fromNow();
+  } catch {
+    return "";
+  }
+}
+
+export class SessionHistoryModal extends Modal {
+  private allDirectories = false;
+  private sessions: SessionSummary[] = [];
+  private cursor?: string;
+  private loading = false;
+  private errorText?: string;
+  private listEl?: HTMLElement;
+  private footerEl?: HTMLElement;
+
+  constructor(
+    app: App,
+    private readonly deps: SessionHistoryDeps,
+  ) {
+    super(app);
+  }
+
+  override onOpen(): void {
+    this.setTitle(strings.history.heading);
+    const { contentEl } = this;
+    new Setting(contentEl)
+      .setName(strings.history.allDirectories)
+      .addToggle((toggle) =>
+        toggle.setValue(false).onChange((value) => {
+          this.allDirectories = value;
+          void this.load(true);
+        }),
+      )
+      .addButton((button) => button.setButtonText(strings.history.refresh).onClick(() => void this.load(true)));
+    this.listEl = contentEl.createDiv({ cls: "agent-bridge-history" });
+    this.footerEl = contentEl.createDiv({ cls: "agent-bridge-history-footer" });
+    void this.load(true);
+  }
+
+  private async load(reset: boolean): Promise<void> {
+    if (this.loading) return;
+    this.loading = true;
+    this.errorText = undefined;
+    if (reset) {
+      this.sessions = [];
+      this.cursor = undefined;
+    }
+    this.render();
+    try {
+      const page = await this.deps.list({
+        ...(this.allDirectories ? {} : { cwd: this.deps.cwd }),
+        ...(this.cursor ? { cursor: this.cursor } : {}),
+      });
+      this.sessions = [...this.sessions, ...page.sessions];
+      this.cursor = page.nextCursor;
+    } catch (error) {
+      this.errorText = `${strings.history.failed} ${String(error)}`;
+    } finally {
+      this.loading = false;
+      this.render();
+    }
+  }
+
+  private render(): void {
+    const listEl = this.listEl;
+    const footerEl = this.footerEl;
+    if (!listEl || !footerEl) return;
+    listEl.empty();
+    footerEl.empty();
+
+    if (this.errorText) {
+      listEl.createDiv({ cls: "agent-bridge-history-empty", text: this.errorText });
+      const retry = footerEl.createEl("button", { cls: "agent-bridge-button", text: strings.history.retry });
+      retry.addEventListener("click", () => void this.load(true));
+      return;
+    }
+    if (this.loading && this.sessions.length === 0) {
+      listEl.createDiv({ cls: "agent-bridge-history-empty", text: strings.status.restoring });
+      return;
+    }
+    if (this.sessions.length === 0) {
+      listEl.createDiv({ cls: "agent-bridge-history-empty", text: strings.history.empty });
+      return;
+    }
+
+    for (const session of this.sessions) {
+      const current = session.sessionId === this.deps.currentSessionId;
+      const title = session.title?.trim() || strings.history.untitled;
+      const updated = session.updatedAt ? relativeTime(session.updatedAt) : "";
+      const folder = session.cwd.split(/[\\/]/).filter(Boolean).pop() ?? session.cwd;
+      const setting = new Setting(listEl).setName(title).setDesc([folder, updated].filter(Boolean).join(" · "));
+      if (current) setting.addButton((button) => button.setButtonText(strings.history.current).setDisabled(true));
+      else {
+        setting.addButton((button) =>
+          button.setButtonText(strings.history.open).onClick(() => this.openSession(session.sessionId)),
+        );
+      }
+    }
+
+    if (this.cursor) {
+      const more = footerEl.createEl("button", { cls: "agent-bridge-button", text: strings.history.loadMore });
+      more.addEventListener("click", () => void this.load(false));
+    }
+  }
+
+  private openSession(sessionId: string): void {
+    const open = async (): Promise<void> => {
+      const restored = await this.deps.choose(sessionId);
+      if (restored) {
+        new Notice(strings.history.opened);
+        this.close();
+      } else {
+        new Notice(this.deps.failureDetail());
+      }
+    };
+    if (!this.deps.running) {
+      void open();
+      return;
+    }
+    new ConfirmModal(
+      this.app,
+      {
+        title: strings.history.switchTitle,
+        message: strings.history.switchMessage,
+        confirmLabel: strings.history.switchConfirm,
+        cancelLabel: strings.history.switchCancel,
+      },
+      (confirmed) => {
+        if (confirmed) void open();
+      },
+    ).open();
   }
 }

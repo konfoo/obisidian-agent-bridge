@@ -64,6 +64,21 @@ export interface InitializeInfo {
   mcpOverAcp: boolean;
   /** The agent advertises session methods, so an existing session can be resumed. */
   supportsResume: boolean;
+  /** The agent can list its sessions for a history view. */
+  supportsSessionList: boolean;
+}
+
+/** One entry of the agent's session list. */
+export interface SessionSummary {
+  sessionId: string;
+  cwd: string;
+  title?: string;
+  updatedAt?: string;
+}
+
+export interface SessionPage {
+  sessions: SessionSummary[];
+  nextCursor?: string;
 }
 
 export interface AgentHandlers {
@@ -84,6 +99,7 @@ export interface AgentApi {
   newSession(params: { cwd: string; configOptions?: Record<string, string> }): Promise<{ sessionId: string }>;
   /** Reattaches to an existing session; with `replay` the agent replays its history first. */
   resumeSession(params: { sessionId: string; cwd: string; replay: boolean }): Promise<{ sessionId: string }>;
+  listSessions(params: { cwd?: string; cursor?: string }): Promise<SessionPage>;
   prompt(params: { sessionId: string; prompt: ContentBlock[]; idempotencyKey: string }): Promise<{ messageId: string }>;
   steer(params: { sessionId: string; prompt: ContentBlock[] }): Promise<{ outcome?: string; reason?: string }>;
   cancel(sessionId: string): Promise<void>;
@@ -277,8 +293,9 @@ export class AgentConnection implements AgentApi {
       steeringSupported: steering.supported === true,
       embeddedContext: prompt.embeddedContext !== undefined && prompt.embeddedContext !== null,
       mcpOverAcp: mcp.acp !== undefined && mcp.acp !== null,
-      // `capabilities.session` present means the baseline session methods, including resume.
+      // `capabilities.session` present means the baseline session methods, including resume and list.
       supportsResume: capabilities.session !== undefined && capabilities.session !== null,
+      supportsSessionList: capabilities.session !== undefined && capabilities.session !== null,
     };
     if (this.mcp && this.mcp.serverNames().length > 0 && !this.info.mcpOverAcp) {
       throw new Error(`"${this.info.agentName}" does not accept MCP servers over the ACP connection.`);
@@ -320,6 +337,22 @@ export class AgentConnection implements AgentApi {
     } as never);
     // The response confirms that the session is active again; it carries no new id.
     return { sessionId: params.sessionId };
+  }
+
+  async listSessions(params: { cwd?: string; cursor?: string }): Promise<SessionPage> {
+    const result = await this.agent.request(acp.methods.agent.session.list, {
+      ...(params.cwd ? { cwd: params.cwd } : {}),
+      ...(params.cursor ? { cursor: params.cursor } : {}),
+    });
+    return {
+      sessions: result.sessions.map((session) => ({
+        sessionId: session.sessionId,
+        cwd: session.cwd,
+        title: session.title ?? undefined,
+        updatedAt: session.updatedAt ?? undefined,
+      })),
+      nextCursor: result.nextCursor ?? undefined,
+    };
   }
 
   async prompt(params: { sessionId: string; prompt: ContentBlock[]; idempotencyKey: string }): Promise<{ messageId: string }> {

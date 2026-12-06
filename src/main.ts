@@ -53,6 +53,11 @@ export default class AgentBridgePlugin extends Plugin {
         }),
     });
     this.addCommand({
+      id: "history",
+      name: "会話の履歴",
+      checkCallback: (checking) => this.withActiveView(checking, (view) => void view.openHistory()),
+    });
+    this.addCommand({
       id: "reconnect",
       name: "再接続",
       checkCallback: (checking) =>
@@ -93,8 +98,15 @@ export default class AgentBridgePlugin extends Plugin {
     if (logging && !this.diagnostic.isOpen) void this.openDiagnostics();
     const bridge = this.createMcpBridge();
     const clientInfo = { name: "agent-bridge", version: this.manifest.version };
+    const cwd = this.resolveWorkspaceDir();
+    const last = this.settings.lastSession;
     const controller = new ChatController({
-      cwd: this.resolveWorkspaceDir(),
+      cwd,
+      restoreSessionId: this.settings.restoreLastSession && last?.cwd === cwd ? last.id : undefined,
+      onSessionChanged: (sessionId) => {
+        this.settings.lastSession = { id: sessionId, cwd };
+        void this.saveData(this.settings);
+      },
       configOptions: parseKeyValue(this.settings.sessionOptions),
       mcp: bridge,
       autoReconnect: {

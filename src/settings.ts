@@ -23,6 +23,10 @@ export interface AgentBridgeSettings {
   demoServer: boolean;
   /** Retries a lost connection automatically. */
   autoReconnect: boolean;
+  /** Reopens the session used last time when a view starts. */
+  restoreLastSession: boolean;
+  /** Remembered session, used with `restoreLastSession`. */
+  lastSession?: { id: string; cwd: string };
   /** Automatic reconnect attempts before waiting for the user. */
   autoReconnectMaxAttempts: number;
   /** Development only. Runs the in-app self-test when the plugin loads. */
@@ -43,6 +47,7 @@ export const DEFAULT_SETTINGS: AgentBridgeSettings = {
   demoServer: false,
   autoReconnect: true,
   autoReconnectMaxAttempts: 6,
+  restoreLastSession: true,
 };
 
 export class AgentBridgeSettingTab extends PluginSettingTab {
@@ -70,6 +75,11 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
         desc: `Vault を使わないときにエージェントが作業するフォルダーです。空欄なら ${DEFAULT_WORKSPACE_DIR} です。`,
         control: { type: "text", key: "workspaceDir" },
         visible: () => !this.plugin.settings.useVaultAsWorkspace,
+      },
+      {
+        name: "前回の会話を開く",
+        desc: "会話を開いたとき、最後に使っていた会話をエージェントの履歴から復元します。",
+        control: { type: "toggle", key: "restoreLastSession" },
       },
       {
         name: "接続が切れたら自動で再接続する",
