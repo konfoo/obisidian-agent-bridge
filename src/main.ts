@@ -1,9 +1,24 @@
-import { FileSystemAdapter, Notice, Plugin, TFile, moment, type App, type PluginManifest, type WorkspaceLeaf } from "obsidian";
+import {
+  ButtonComponent,
+  FileSystemAdapter,
+  MarkdownRenderChild,
+  Notice,
+  Plugin,
+  TFile,
+  moment,
+  parseYaml,
+  type App,
+  type MarkdownPostProcessorContext,
+  type PluginManifest,
+  type WorkspaceLeaf,
+} from "obsidian";
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { AgentConnection } from "./acp/connection";
 import { expandHome } from "./acp/command";
+import { parseButtonBlockConfig } from "./button-block";
 import { ChatController } from "./chat/controller";
+import { AgentTask, type TaskRequest } from "./tasks/task";
 import { runSelfTest } from "./dev/self-test";
 import { DiagnosticLog } from "./log/diagnostic-log";
 import {
@@ -49,6 +64,9 @@ export default class AgentBridgePlugin extends Plugin {
   override settings: AgentBridgeSettings = DEFAULT_SETTINGS;
   /** Only written when the user enables the diagnostic log. */
   readonly diagnostic: DiagnosticLog;
+  /** Tasks started from agent-bridge button blocks. */
+  readonly tasks = new Map<string, AgentTask>();
+  private readonly pendingTaskLeaves = new WeakMap<WorkspaceLeaf, string>();
 
   private readonly controllers = new Set<ChatController>();
   private autoExporting = false;
@@ -64,6 +82,7 @@ export default class AgentBridgePlugin extends Plugin {
     if (this.settings.diagnosticLog) await this.openDiagnostics();
 
     this.registerView(VIEW_TYPE_AGENT_BRIDGE, (leaf: WorkspaceLeaf) => new AgentBridgeChatView(leaf, this));
+    this.registerMarkdownCodeBlockProcessor("agent-bridge", (source, el, ctx) => this.renderButtonBlock(source, el, ctx));
 
     this.addRibbonIcon("messages-square", strings.viewTitle, () => void this.activateView());
     this.addCommand({ id: "open-chat", name: "チャットを開く", callback: () => void this.activateView() });
@@ -118,16 +137,27 @@ export default class AgentBridgePlugin extends Plugin {
   }
 
   /** Creates a conversation controller that uses the configured agent and working directory. */
-  createChatController(): ChatController {
+  createChatController(options: {
+    cwd?: string;
+    restoreSession?: boolean;
+    rememberSession?: boolean;
+    autoExport?: boolean;
+  } = {}): ChatController {
     const logging = this.settings.diagnosticLog;
     if (logging && !this.diagnostic.isOpen) void this.openDiagnostics();
     const clientInfo = { name: "agent-bridge", version: this.manifest.version };
-    const cwd = this.resolveWorkspaceDir();
+    const cwd = options.cwd ?? this.resolveWorkspaceDir();
     const last = this.settings.lastSession;
+    const restoreSessionId = options.restoreSession === false
+      ? undefined
+      : this.settings.restoreLastSession && last?.cwd === cwd
+        ? last.id
+        : undefined;
     const controller = new ChatController({
       cwd,
-      restoreSessionId: this.settings.restoreLastSession && last?.cwd === cwd ? last.id : undefined,
+      restoreSessionId,
       onSessionChanged: (sessionId, sessionCwd) => {
+        if (options.rememberSession === false) return;
         this.settings.lastSession = { id: sessionId, cwd: sessionCwd };
         void this.saveData(this.settings);
       },
@@ -154,12 +184,180 @@ export default class AgentBridgePlugin extends Plugin {
         ),
       onTurnEnd: () => {
         this.rememberSessionUsage(controller);
-        void this.autoExportTranscript(controller);
+        if (options.autoExport !== false) void this.autoExportTranscript(controller);
       },
       onDispose: () => this.controllers.delete(controller),
     });
     this.controllers.add(controller);
     return controller;
+  }
+
+  /** Starts a task in a new chat tab. Used by agent-bridge button blocks. */
+  runTask(request: TaskRequest): AgentTask {
+    const id = crypto.randomUUID();
+    const controller = this.createChatController({
+      cwd: this.resolveTaskWorkspace(request.workspace),
+      restoreSession: false,
+      rememberSession: false,
+      autoExport: false,
+    });
+    const task = new AgentTask(id, request, controller);
+    this.tasks.set(id, task);
+    void this.openTaskView(id).catch((error) => {
+      task.fail(error instanceof Error ? error.message : String(error));
+      controller.dispose();
+    });
+    return task;
+  }
+
+  /** The view calls this once during onOpen when it was opened for a task. */
+  claimTaskForLeaf(leaf: WorkspaceLeaf): string | undefined {
+    const taskId = this.pendingTaskLeaves.get(leaf);
+    this.pendingTaskLeaves.delete(leaf);
+    return taskId;
+  }
+
+  private async openTaskView(taskId: string): Promise<void> {
+    const leaf = this.app.workspace.getLeaf("tab");
+    this.pendingTaskLeaves.set(leaf, taskId);
+    await leaf.setViewState({
+      type: VIEW_TYPE_AGENT_BRIDGE,
+      active: true,
+    });
+  }
+
+  private resolveTaskWorkspace(workspace: TaskRequest["workspace"]): string {
+    if (!workspace || workspace === "configured") return this.resolveWorkspaceDir();
+    if (workspace === "vault") {
+      const adapter = this.app.vault.adapter;
+      if (adapter instanceof FileSystemAdapter) return adapter.getBasePath();
+      throw new Error("Vault の絶対パスを取得できません。");
+    }
+    const cwd = resolve(expandHome(workspace.cwd.trim()));
+    mkdirSync(cwd, { recursive: true });
+    return cwd;
+  }
+
+  private renderButtonBlock(
+    source: string,
+    el: HTMLElement,
+    ctx: MarkdownPostProcessorContext,
+  ): void {
+    let parsed: unknown;
+    try {
+      parsed = parseYaml(source);
+    } catch (error) {
+      this.renderButtonBlockError(el, `YAML を解析できません: ${String(error)}`);
+      return;
+    }
+    const result = parseButtonBlockConfig(parsed);
+    if ("error" in result) {
+      this.renderButtonBlockError(el, result.error);
+      return;
+    }
+    const config = result.config;
+    const root = el.createDiv({ cls: "agent-bridge-button-block" });
+    const button = new ButtonComponent(root).setButtonText(config.text).setCta();
+    const statusEl = root.createDiv({ cls: "agent-bridge-button-block-status" });
+    const component = new MarkdownRenderChild(root);
+    ctx.addChild(component);
+
+    let task: AgentTask | undefined;
+    let unsubscribe: (() => void) | undefined;
+    let finished = true;
+
+    const render = (): void => {
+      if (!task) {
+        statusEl.textContent = "";
+        button.setDisabled(false);
+        return;
+      }
+      const state = task.state;
+      switch (state.status) {
+        case "starting":
+          statusEl.textContent = strings.buttonBlock.starting;
+          button.setDisabled(true);
+          break;
+        case "running":
+          statusEl.textContent = strings.buttonBlock.running;
+          button.setDisabled(true);
+          break;
+        case "waiting":
+          statusEl.textContent = strings.buttonBlock.waiting;
+          button.setDisabled(false);
+          break;
+        case "completed":
+          statusEl.textContent = strings.buttonBlock.completed;
+          button.setDisabled(false);
+          break;
+        case "cancelled":
+          statusEl.textContent = strings.buttonBlock.cancelled;
+          button.setDisabled(false);
+          break;
+        case "error":
+          statusEl.textContent = `${strings.buttonBlock.failed}${state.error ? `: ${state.error}` : ""}`;
+          button.setDisabled(false);
+          break;
+      }
+    };
+
+    button.onClick(() => {
+      void (async () => {
+        if (task && !finished) {
+          if (task.state.status === "waiting") await task.focus();
+          return;
+        }
+        unsubscribe?.();
+        unsubscribe = undefined;
+        finished = false;
+        button.setDisabled(true);
+        statusEl.textContent = strings.buttonBlock.starting;
+
+        let context: TaskRequest["context"];
+        if (config.context === "hosting" && ctx.sourcePath) {
+          const file = this.app.vault.getAbstractFileByPath(ctx.sourcePath);
+          if (file instanceof TFile) {
+            try {
+              context = { path: file.path, text: await this.app.vault.cachedRead(file) };
+            } catch (error) {
+              finished = true;
+              statusEl.textContent = `${strings.buttonBlock.contextFailed}: ${String(error)}`;
+              button.setDisabled(false);
+              return;
+            }
+          }
+        }
+
+        try {
+          task = this.runTask({
+            prompt: config.prompt,
+            title: config.title ?? config.text,
+            workspace: config.workspace,
+            ...(context ? { context } : {}),
+          });
+          unsubscribe = task.subscribe(() => render());
+          void task.result.then(() => {
+            finished = true;
+            render();
+          });
+        } catch (error) {
+          finished = true;
+          task = undefined;
+          statusEl.textContent = `${strings.buttonBlock.failed}: ${error instanceof Error ? error.message : String(error)}`;
+          button.setDisabled(false);
+        }
+      })();
+    });
+
+    component.register(() => {
+      unsubscribe?.();
+      unsubscribe = undefined;
+    });
+    render();
+  }
+
+  private renderButtonBlockError(el: HTMLElement, message: string): void {
+    el.createDiv({ cls: "agent-bridge-button-block is-error", text: message });
   }
 
   /** Absolute path of this plugin's data folder. `manifest.dir` is relative to the vault. */

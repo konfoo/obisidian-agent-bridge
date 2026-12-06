@@ -670,6 +670,31 @@
   }
 }
 
+/* Agent Bridge button block */
+
+.agent-bridge-button-block {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-2-3);
+  margin: var(--size-2-2) 0;
+  padding: var(--size-2-2) var(--size-2-3);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+
+.agent-bridge-button-block-status {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.agent-bridge-button-block.is-error {
+  color: var(--text-error);
+  font-size: var(--font-ui-smaller);
+  white-space: pre-wrap;
+}
+
 /* Session history */
 
 .agent-bridge-history-search {

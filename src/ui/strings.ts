@@ -100,6 +100,15 @@ export const strings = {
     failed: "設定を変更できませんでした",
     pending: "設定を変更しています。完了してから送信してください。",
   },
+  buttonBlock: {
+    starting: "開始中…",
+    running: "実行中…",
+    waiting: "確認待ち — クリックでチャットを開く",
+    completed: "完了",
+    cancelled: "中止",
+    failed: "失敗",
+    contextFailed: "このノートを読み込めませんでした",
+  },
   skills: {
     menu: "スキル",
     remove: "スキルを外す",

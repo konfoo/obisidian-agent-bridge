@@ -128,6 +128,8 @@ function inputStateLabel(input: PendingInput): string {
 export class AgentBridgeChatView extends ItemView {
   private controller?: ChatController;
   private unsubscribe?: () => void;
+  private taskId?: string;
+  private taskTitle?: string;
   private frame = 0;
   private timer = 0;
   private pendingSnapshot?: ChatSnapshot;
@@ -173,6 +175,8 @@ export class AgentBridgeChatView extends ItemView {
   private sendButton!: HTMLButtonElement;
   private queueButton!: HTMLButtonElement;
   private stopButton!: HTMLButtonElement;
+  private newButton!: HTMLButtonElement;
+  private historyButton!: HTMLButtonElement;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -186,7 +190,7 @@ export class AgentBridgeChatView extends ItemView {
   }
 
   override getDisplayText(): string {
-    return this.controller?.current.session?.title ?? strings.viewTitle;
+    return this.taskTitle ?? this.controller?.current.session?.title ?? strings.viewTitle;
   }
 
   override getIcon(): string {
@@ -195,6 +199,20 @@ export class AgentBridgeChatView extends ItemView {
 
   override async onOpen(): Promise<void> {
     this.buildDom();
+
+    const taskId = this.plugin.claimTaskForLeaf(this.leaf);
+    const task = taskId ? this.plugin.tasks.get(taskId) : undefined;
+    if (task) {
+      this.taskId = task.id;
+      this.taskTitle = task.request.title ?? task.request.prompt.trim().split(/\r?\n/)[0]?.slice(0, 80) ?? strings.viewTitle;
+      this.newButton.style.display = "none";
+      this.historyButton.style.display = "none";
+      this.controller = task.controller;
+      this.unsubscribe = task.controller.subscribe((snapshot) => this.scheduleRender(snapshot));
+      task.attachView(this.leaf);
+      await task.start();
+      return;
+    }
 
     const controller = this.plugin.createChatController();
     this.controller = controller;
@@ -208,12 +226,14 @@ export class AgentBridgeChatView extends ItemView {
     this.frame = 0;
     this.timer = 0;
     this.unsubscribe?.();
+    if (this.taskId) this.plugin.tasks.get(this.taskId)?.viewClosed();
     this.controller?.dispose();
     this.controller = undefined;
   }
 
   /** Called by plugin commands operating on the active view. */
   newSession(): Promise<void> {
+    if (this.taskId) return Promise.resolve();
     return this.controller?.newSession() ?? Promise.resolve();
   }
 
@@ -247,6 +267,7 @@ export class AgentBridgeChatView extends ItemView {
 
   /** Shows the agent's session history and opens a chosen session. */
   openHistory(): void {
+    if (this.taskId) return;
     const controller = this.controller;
     if (!controller) return;
     new SessionHistoryModal(this.app, {
@@ -309,12 +330,12 @@ export class AgentBridgeChatView extends ItemView {
     setIcon(exportButton, "download");
     setTooltip(exportButton, strings.export.button);
     exportButton.addEventListener("click", () => void this.exportTranscript());
-    const historyButton = toolbar.createEl("button", { cls: "clickable-icon", attr: { "aria-label": strings.history.heading } });
-    setIcon(historyButton, "history");
-    historyButton.addEventListener("click", () => this.openHistory());
-    const newButton = toolbar.createEl("button", { cls: "clickable-icon", attr: { "aria-label": strings.action.newSession } });
-    setIcon(newButton, "rotate-cw");
-    newButton.addEventListener("click", () => void this.newSession());
+    this.historyButton = toolbar.createEl("button", { cls: "clickable-icon", attr: { "aria-label": strings.history.heading } });
+    setIcon(this.historyButton, "history");
+    this.historyButton.addEventListener("click", () => this.openHistory());
+    this.newButton = toolbar.createEl("button", { cls: "clickable-icon", attr: { "aria-label": strings.action.newSession } });
+    setIcon(this.newButton, "rotate-cw");
+    this.newButton.addEventListener("click", () => void this.newSession());
 
     this.scrollerEl = this.rootEl.createDiv({ cls: "agent-bridge-scroller" });
     this.bannerEl = this.scrollerEl.createDiv({ cls: "agent-bridge-banners" });

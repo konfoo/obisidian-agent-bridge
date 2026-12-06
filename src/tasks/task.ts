@@ -1,0 +1,181 @@
+import type { WorkspaceLeaf } from "obsidian";
+import type { ChatController, ChatSnapshot } from "../chat/controller";
+import { describeError } from "../acp/connection";
+import { textOf, type ContentBlock, type SessionState } from "../session/state";
+
+export type TaskStatus = "starting" | "running" | "waiting" | "completed" | "cancelled" | "error";
+
+export interface TaskRequest {
+  prompt: string;
+  title?: string;
+  workspace?: "configured" | "vault" | { cwd: string };
+  /** The note hosting the button, captured when the task is requested. */
+  context?: { path: string; text: string };
+}
+
+export interface TaskSnapshot {
+  id: string;
+  title?: string;
+  status: TaskStatus;
+  sessionId?: string;
+  error?: string;
+}
+
+export interface TaskResult {
+  id: string;
+  status: Exclude<TaskStatus, "starting" | "running" | "waiting">;
+  sessionId?: string;
+  stopReason?: string;
+  text: string;
+  error?: string;
+}
+
+/** One agent task rendered in its own chat view. */
+export class AgentTask {
+  readonly result: Promise<TaskResult>;
+  private snapshot: TaskSnapshot;
+  private readonly listeners = new Set<(snapshot: TaskSnapshot) => void>();
+  private unsubscribe?: () => void;
+  private leaf?: WorkspaceLeaf;
+  private started = false;
+  private sent = false;
+  private turnStarted = false;
+  private finished = false;
+  private resolveResult!: (result: TaskResult) => void;
+
+  constructor(
+    readonly id: string,
+    readonly request: TaskRequest,
+    readonly controller: ChatController,
+  ) {
+    this.snapshot = { id, title: request.title, status: "starting" };
+    this.result = new Promise((resolve) => {
+      this.resolveResult = resolve;
+    });
+  }
+
+  get state(): TaskSnapshot {
+    return this.snapshot;
+  }
+
+  subscribe(listener: (snapshot: TaskSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.snapshot);
+    return () => this.listeners.delete(listener);
+  }
+
+  attachView(leaf: WorkspaceLeaf): void {
+    this.leaf = leaf;
+    this.unsubscribe?.();
+    this.unsubscribe = this.controller.subscribe((snapshot) => this.onSnapshot(snapshot));
+  }
+
+  async start(): Promise<void> {
+    if (this.started || this.finished) return;
+    this.started = true;
+    try {
+      await this.controller.start();
+      const blocks: ContentBlock[] = [];
+      let prompt = this.request.prompt;
+      if (this.request.context) {
+        if (this.controller.current.embeddedContext) {
+          blocks.push({
+            type: "resource",
+            resource: {
+              uri: `obsidian://note/${encodeURI(this.request.context.path)}`,
+              mimeType: "text/markdown",
+              text: this.request.context.text,
+            },
+          });
+        } else {
+          prompt = `${prompt}\n\n---\n# ${this.request.context.path}\n\n${this.request.context.text}`;
+        }
+      }
+      // Set this before sending: a very fast turn can finish before the send
+      // promise resolves, and the idle snapshot must still be recognized.
+      this.sent = true;
+      await this.controller.send(prompt, blocks, { label: this.request.title ?? "Agent Bridge task" });
+      if (this.snapshot.status === "starting") this.update({ status: "running" });
+    } catch (error) {
+      this.finish("error", describeError(error));
+    }
+  }
+
+  async focus(): Promise<void> {
+    if (!this.leaf) return;
+    await this.leaf.view.app.workspace.revealLeaf(this.leaf);
+  }
+
+  async cancel(): Promise<void> {
+    if (this.finished) return;
+    try {
+      await this.controller.cancel();
+    } catch (error) {
+      this.finish("error", describeError(error));
+    }
+  }
+
+  /** Called by the view when the user closes the task tab. */
+  viewClosed(): void {
+    if (this.finished) return;
+    this.finish("cancelled", "チャット画面が閉じられました。");
+  }
+
+  fail(error: string): void {
+    this.finish("error", error);
+  }
+
+  private onSnapshot(snapshot: ChatSnapshot): void {
+    if (this.finished) return;
+    if (snapshot.permission || snapshot.elicitation || snapshot.session?.foreground === "requires_action") {
+      if (this.snapshot.status !== "waiting") this.update({ status: "waiting", sessionId: snapshot.session?.sessionId });
+      return;
+    }
+    if (snapshot.session?.foreground === "running") {
+      this.turnStarted = true;
+      if (this.snapshot.status !== "running") this.update({ status: "running", sessionId: snapshot.session.sessionId });
+      return;
+    }
+    if (snapshot.session?.foreground === "idle" && this.sent && (this.turnStarted || snapshot.session.stopReason)) {
+      const stopReason = snapshot.session.stopReason;
+      const status = stopReason === "cancelled" ? "cancelled" : stopReason === "error" ? "error" : "completed";
+      this.finish(status, snapshot.session.error?.message);
+      return;
+    }
+    if (snapshot.phase === "error" && this.snapshot.status !== "error") {
+      this.finish("error", snapshot.detail);
+    }
+  }
+
+  private update(changes: Partial<TaskSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...changes };
+    for (const listener of this.listeners) listener(this.snapshot);
+  }
+
+  private finish(status: TaskResult["status"], error?: string): void {
+    if (this.finished) return;
+    this.finished = true;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    const session = this.controller.current.session;
+    const result: TaskResult = {
+      id: this.id,
+      status,
+      ...(session ? { sessionId: session.sessionId } : {}),
+      ...(session?.stopReason ? { stopReason: session.stopReason } : {}),
+      text: finalAssistantText(session),
+      ...(error ? { error } : {}),
+    };
+    this.update({ status, ...(result.sessionId ? { sessionId: result.sessionId } : {}), ...(error ? { error } : {}) });
+    this.resolveResult(result);
+  }
+}
+
+function finalAssistantText(session: SessionState | undefined): string {
+  if (!session) return "";
+  const messages = session.entities.filter(
+    (entity) => entity.kind === "message" && entity.type === "agent_message",
+  );
+  const last = messages[messages.length - 1];
+  return last && last.kind === "message" ? textOf(last.content).trim() : "";
+}
