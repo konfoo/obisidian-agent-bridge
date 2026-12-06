@@ -53,7 +53,7 @@ const recordMessage = (message) => {
 
 app.onRequest(acp.methods.agent.initialize, () => ({
   protocolVersion: args.has("--v1") ? 1 : acp.PROTOCOL_VERSION,
-  capabilities: { session: { prompt: { embeddedContext: {}, skill: { inline: {} } }, mcp: { acp: {} }, delete: {}, fork: {} } },
+  capabilities: { session: { prompt: { embeddedContext: {}, image: {}, skill: { inline: {} } }, mcp: { acp: {} }, delete: {}, fork: {} } },
   info: { name: "fake-agent", version: "0.0.1" },
   ...(supportsSteering ? { _meta: { steering: { supported: true } } } : {}),
 }));

@@ -71,6 +71,7 @@ describe("chat controller over a real stdio connection", () => {
       expect(ready.agent?.name).toBe("fake-agent");
       expect(ready.steeringSupported).toBe(true);
       expect(ready.embeddedContext).toBe(true);
+      expect(ready.imageSupported).toBe(true);
       expect(ready.skillSupported).toBe(true);
       expect(ready.skillInline).toBe(true);
       expect(ready.session?.sessionId).toBe("s1");
@@ -217,6 +218,24 @@ describe("chat controller over a real stdio connection", () => {
       await controller.send("", [{ type: "skill", name: "review" }], { label: "$review" });
       const snapshot = await waitFor(() => controller.current, (value) => isIdle(value) && agentText(value) === "skills:review");
       expect(snapshot.inputs).toEqual([]);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+
+  it("orders skill blocks before text and image blocks after it", async () => {
+    const { controller, sent } = createHarness();
+    try {
+      await controller.start();
+      await controller.send("hello", [{ type: "skill", name: "review" }], {
+        afterText: [{ type: "image", mimeType: "image/png", data: "AA==" }],
+      });
+      await waitFor(() => controller.current, isIdle);
+      const prompt = sent.find((message) => (message as { method?: string }).method === "session/prompt") as
+        | { params?: { prompt?: { type: string }[] } }
+        | undefined;
+      expect(prompt?.params?.prompt?.map((block) => block.type)).toEqual(["skill", "text", "image"]);
     } finally {
       controller.dispose();
     }

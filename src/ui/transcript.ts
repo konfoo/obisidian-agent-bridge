@@ -1,10 +1,12 @@
-import { textOf, type SessionEntity, type SessionState, type ToolCallEntity } from "../session/state";
+import { textOf, type ContentBlock, type SessionEntity, type SessionState, type ToolCallEntity } from "../session/state";
 import { strings } from "./strings";
 
 export interface TranscriptMeta {
   agentName?: string;
   agentVersion?: string;
   exportedAt?: Date;
+  /** Rewrites `[[Note]]` links, normally to a vault-wide path. */
+  normalizeLinks?: (text: string) => string;
 }
 
 function isUserMessage(entity: SessionEntity): entity is Extract<SessionEntity, { kind: "message" }> {
@@ -42,6 +44,15 @@ function toolCallMarkdown(entity: ToolCallEntity): string {
   return parts.join("\n\n");
 }
 
+/** User-visible text, excluding embedded resources and image blocks. */
+function userMessageMarkdown(content: ContentBlock[] | undefined, normalize?: (text: string) => string): string {
+  const visible = (content ?? []).filter(
+    (block) => block.type !== "image" && block.type !== "resource" && block.type !== "resource_link",
+  );
+  const text = textOf(visible).trim();
+  return normalize ? normalize(text) : text;
+}
+
 /** Markdown for one message or tool call. Returns an empty string for empty entities. */
 export function entityMarkdown(entity: SessionEntity): string {
   if (entity.kind === "message") {
@@ -69,14 +80,16 @@ export function turnRange(entities: SessionEntity[], userMessageId: string): { s
 }
 
 /** Markdown for the conversation turn that starts with `userMessageId`. */
-export function turnMarkdown(state: SessionState, userMessageId: string): string {
+export function turnMarkdown(state: SessionState, userMessageId: string, meta: TranscriptMeta = {}): string {
   const bounds = turnRange(state.entities, userMessageId);
   if (!bounds) return "";
   const parts: string[] = [];
   for (const entity of state.entities.slice(bounds.start, bounds.end)) {
     if (entity.kind === "message") {
       if (entity.type === "agent_thought") continue;
-      const text = entityMarkdown(entity);
+      const text = entity.type === "user_message"
+        ? userMessageMarkdown(entity.content, meta.normalizeLinks)
+        : entityMarkdown(entity);
       if (!text) continue;
       const heading = entity.type === "user_message"
         ? strings.transcript.user
@@ -120,7 +133,7 @@ export function sessionToMarkdown(state: SessionState, meta: TranscriptMeta = {}
     if (isUserMessage(entity)) {
       const bounds = turnRange(state.entities, entity.id);
       if (bounds) {
-        const turn = turnMarkdown(state, entity.id);
+        const turn = turnMarkdown(state, entity.id, meta);
         if (turn) body.push(turn);
         index = bounds.end;
         continue;
@@ -131,9 +144,15 @@ export function sessionToMarkdown(state: SessionState, meta: TranscriptMeta = {}
       const heading = entity.title?.trim() || strings.tool.fallbackTitle;
       body.push(`### ${strings.transcript.tool(heading)}\n\n${output}`);
     } else if (entity.kind === "message" && entity.type !== "agent_thought") {
-      const text = entityMarkdown(entity);
+      const text = entity.type === "user_message"
+        ? userMessageMarkdown(entity.content, meta.normalizeLinks)
+        : entityMarkdown(entity);
       if (text) {
-        const heading = entity.type === "agent_message" ? strings.transcript.assistant : strings.transcript.message;
+        const heading = entity.type === "user_message"
+          ? strings.transcript.user
+          : entity.type === "agent_message"
+            ? strings.transcript.assistant
+            : strings.transcript.message;
         body.push(`## ${heading}\n\n${text}`);
       }
     }

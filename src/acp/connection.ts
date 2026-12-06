@@ -60,6 +60,8 @@ export interface InitializeInfo {
   steeringSupported: boolean;
   /** Prompts may embed resources such as attached notes. */
   embeddedContext: boolean;
+  /** Prompts may include image blocks. */
+  imageSupported: boolean;
   /** The agent accepts structured `skill` content blocks. */
   skillSupported: boolean;
   /** Skill blocks may appear anywhere and more than once in a prompt. */
@@ -311,6 +313,7 @@ export class AgentConnection implements AgentApi {
       authMethods: authMethods.map((method) => String((method as Raw).id ?? (method as Raw).name ?? "method")),
       steeringSupported: steering.supported === true,
       embeddedContext: prompt.embeddedContext !== undefined && prompt.embeddedContext !== null,
+      imageSupported: prompt.image !== undefined && prompt.image !== null,
       skillSupported: prompt.skill !== undefined && prompt.skill !== null,
       skillInline: skill.inline !== undefined && skill.inline !== null,
       mcpOverAcp: mcp.acp !== undefined && mcp.acp !== null,

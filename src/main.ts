@@ -18,6 +18,7 @@ import { parseKeyValue, parseLines, parseServerConfigs } from "./settings-parser
 import { textOf, type SessionState } from "./session/state";
 import { type MomentLike, resolveExportDestination } from "./export-template";
 import { sessionToMarkdown, type TranscriptMeta } from "./ui/transcript";
+import { noteLinkPath, replaceWikiLinks } from "./wiki/links";
 import { AgentBridgeChatView, VIEW_TYPE_AGENT_BRIDGE } from "./ui/chat-view";
 import { strings } from "./ui/strings";
 
@@ -219,7 +220,12 @@ export default class AgentBridgePlugin extends Plugin {
     const destination = resolveExportDestination(this.settings.exportFolder, this.settings.exportFilename, context);
     if (destination.errors.length > 0) throw new Error(destination.errors.join(" "));
 
-    const markdown = sessionToMarkdown(state, { ...meta, exportedAt: context.date });
+    const normalizeLinks = (text: string) =>
+      replaceWikiLinks(text, (target) => {
+        const file = this.app.metadataCache.getFirstLinkpathDest(target, destination.path);
+        return file ? noteLinkPath(file.path) : null;
+      });
+    const markdown = sessionToMarkdown(state, { ...meta, exportedAt: context.date, normalizeLinks });
     if (auto && cached && templatesMatch) {
       const existing = this.app.vault.getAbstractFileByPath(cached.path);
       if (existing instanceof TFile) {

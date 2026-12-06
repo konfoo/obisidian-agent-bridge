@@ -1,5 +1,19 @@
 import { getToolUiResourceUri } from "@modelcontextprotocol/ext-apps/app-bridge";
-import { Component, ItemView, MarkdownRenderer, Notice, Platform, TFile, setIcon, setTooltip, type WorkspaceLeaf } from "obsidian";
+import { join } from "node:path";
+import {
+  Component,
+  FileSystemAdapter,
+  ItemView,
+  MarkdownRenderer,
+  Notice,
+  Platform,
+  TFile,
+  normalizePath,
+  prepareFuzzySearch,
+  setIcon,
+  setTooltip,
+  type WorkspaceLeaf,
+} from "obsidian";
 import { DEMO_SERVER_NAME, DEMO_TOOL_NAME } from "../apps/demo-server";
 import { type AppHostHooks, type AppInstance, type AppMountRequest, mountApp } from "../apps/host";
 import { uiResourceFromReadResult } from "../apps/sandbox";
@@ -18,18 +32,33 @@ import {
   type SessionEntity,
   type SlashCommand,
 } from "../session/state";
+import {
+  MAX_IMAGES,
+  MAX_SOURCE_IMAGE_BYTES,
+  MAX_TOTAL_IMAGE_BYTES,
+  imageMimeTypeFromName,
+  isSupportedImageMimeType,
+  prepareImage,
+  type PreparedImage,
+} from "../attachments/image";
 import { copyText } from "./clipboard";
 import { isDiffBlock, renderDiffBlock } from "./diff";
 import { turnMarkdown } from "./transcript";
-import { ConfirmModal, ConsentModal, type ConsentRequest, ElicitationModal, FileAttachmentModal, SessionHistoryModal } from "./modals";
+import { ConfirmModal, ConsentModal, type ConsentRequest, ElicitationModal, SessionHistoryModal } from "./modals";
+import { extractImageTargets, extractWikiLinks, isInsideCode, type ImageTarget } from "../wiki/links";
 import { strings } from "./strings";
 
 export const VIEW_TYPE_AGENT_BRIDGE = "agent-bridge-chat";
 
-interface Attachment {
+interface ImageAttachment {
   id: string;
   label: string;
-  block: ContentBlock;
+  path: string;
+  mimeType: string;
+  data: string;
+  encodedBytes: number;
+  width: number;
+  height: number;
 }
 
 function iconForToolStatus(status: string | undefined): string {
@@ -112,16 +141,16 @@ export class AgentBridgeChatView extends ItemView {
   private permissionKey?: number;
   private shownElicitationKey?: number;
   private inputsSignature = "";
-  private mentionOpen = false;
   private commandMenuSignature = "";
   private commandMenuIndex = 0;
-  private commandMenuMode: "command" | "skill" = "command";
+  private commandMenuMode: "command" | "skill" | "wiki" = "command";
   private visibleCommands: SlashCommand[] = [];
+  private visibleWikiFiles: TFile[] = [];
   private skillTrigger?: { start: number };
   private selectedSkills: SlashCommand[] = [];
   private lastSessionId?: string;
   private commandsSignature = "";
-  private attachments: Attachment[] = [];
+  private images: ImageAttachment[] = [];
   private stickToBottom = true;
   /** Tool calls whose App should be shown, keyed by tool call id. */
   private readonly appRequests = new Map<string, AppMountRequest>();
@@ -145,6 +174,7 @@ export class AgentBridgeChatView extends ItemView {
   private inputsEl!: HTMLElement;
   private attachmentEl!: HTMLElement;
   private skillEl!: HTMLElement;
+  private imageInputEl!: HTMLInputElement;
   private commandMenuEl!: HTMLElement;
   private inputEl!: HTMLTextAreaElement;
   private sendButton!: HTMLButtonElement;
@@ -337,17 +367,25 @@ export class AgentBridgeChatView extends ItemView {
       cls: "agent-bridge-input",
       attr: { rows: "1", placeholder: strings.input.placeholder, "aria-label": strings.input.placeholder },
     });
+    const attachImage = row.createEl("button", { cls: "clickable-icon", attr: { "aria-label": strings.input.attachImage } });
+    setIcon(attachImage, "paperclip");
+    setTooltip(attachImage, strings.input.attachImage);
+    this.imageInputEl = row.createEl("input", {
+      cls: "agent-bridge-file-input",
+      attr: {
+        type: "file",
+        accept: "image/png,image/jpeg,image/gif,image/webp",
+        multiple: "true",
+      },
+    });
     this.queueButton = row.createEl("button", { cls: "clickable-icon", attr: { "aria-label": strings.input.queue } });
     setIcon(this.queueButton, "list-plus");
     this.sendButton = row.createEl("button", { cls: "clickable-icon agent-bridge-send", attr: { "aria-label": strings.input.send } });
     setIcon(this.sendButton, "send");
-    const actions = composer.createDiv({ cls: "agent-bridge-composer-actions" });
-    const attachNote = actions.createEl("button", { cls: "agent-bridge-button", text: strings.input.attachNote });
-    setTooltip(attachNote, strings.input.attachHint);
-    const attachSelection = actions.createEl("button", { cls: "agent-bridge-button", text: strings.input.attachSelection });
 
     this.registerDomEvent(this.inputEl, "keydown", (event) => this.onKeydown(event));
     this.registerDomEvent(this.inputEl, "input", () => this.onInput());
+    this.registerDomEvent(this.inputEl, "paste", (event) => this.onPaste(event));
     this.registerDomEvent(this.inputEl, "blur", () => {
       this.contentEl.win.setTimeout(() => {
         this.skillTrigger = undefined;
@@ -359,8 +397,12 @@ export class AgentBridgeChatView extends ItemView {
     });
     this.registerDomEvent(this.sendButton, "click", () => void this.send(false));
     this.registerDomEvent(this.queueButton, "click", () => void this.send(true));
-    this.registerDomEvent(attachNote, "click", () => void this.attachActiveNote());
-    this.registerDomEvent(attachSelection, "click", () => void this.attachSelection());
+    this.registerDomEvent(attachImage, "click", () => this.imageInputEl.click());
+    this.registerDomEvent(this.imageInputEl, "change", () => {
+      const files = [...(this.imageInputEl.files ?? [])];
+      this.imageInputEl.value = "";
+      void this.addImageFiles(files);
+    });
   }
 
   private scheduleRender(snapshot: ChatSnapshot): void {
@@ -384,9 +426,11 @@ export class AgentBridgeChatView extends ItemView {
     if (sessionId !== this.lastSessionId) {
       this.lastSessionId = sessionId;
       this.selectedSkills = [];
+      this.images = [];
       this.skillTrigger = undefined;
       this.hideCommandMenu();
       this.renderSkills();
+      this.renderImages();
     }
     if (!snapshot.skillSupported && this.selectedSkills.length > 0) {
       this.selectedSkills = [];
@@ -405,7 +449,7 @@ export class AgentBridgeChatView extends ItemView {
     this.renderComposer(snapshot);
     this.updateCommandMenu();
     this.renderSkills();
-    this.renderAttachments();
+    this.renderImages();
     if (this.stickToBottom) this.scrollerEl.scrollTop = this.scrollerEl.scrollHeight;
   }
 
@@ -776,6 +820,10 @@ export class AgentBridgeChatView extends ItemView {
     const commands = new Map((snapshot.session?.commands ?? []).map((command) => [command.name, command]));
     let firstBlock = true;
     for (const block of entity.content) {
+      if (block.type === "image" || block.type === "resource" || block.type === "resource_link") {
+        firstBlock = false;
+        continue;
+      }
       if (block.type === "skill") {
         const name = typeof (block as unknown as { name?: unknown }).name === "string"
           ? String((block as unknown as { name: string }).name)
@@ -1073,73 +1121,323 @@ export class AgentBridgeChatView extends ItemView {
     this.renderSkills();
   }
 
-  private renderAttachments(): void {
+  private renderImages(): void {
     this.attachmentEl.empty();
-    for (const attachment of this.attachments) {
-      const chip = this.attachmentEl.createDiv({ cls: "agent-bridge-chip is-attachment" });
-      chip.createSpan({ cls: "agent-bridge-chip-label", text: attachment.label });
+    for (const image of this.images) {
+      const chip = this.attachmentEl.createDiv({ cls: "agent-bridge-chip is-image" });
+      const file = this.app.vault.getAbstractFileByPath(image.path);
+      if (file instanceof TFile) {
+        const thumb = chip.createEl("img", { cls: "agent-bridge-image-thumb" });
+        thumb.src = this.app.vault.getResourcePath(file);
+        thumb.alt = image.label;
+      }
+      chip.createSpan({ cls: "agent-bridge-chip-label", text: image.label });
+      setTooltip(chip, image.path);
       const remove = chip.createEl("button", { cls: "agent-bridge-chip-remove", attr: { "aria-label": strings.input.removeAttachment } });
       setIcon(remove, "x");
       remove.addEventListener("click", () => {
-        this.attachments = this.attachments.filter((candidate) => candidate.id !== attachment.id);
-        this.renderAttachments();
+        this.images = this.images.filter((candidate) => candidate.id !== image.id);
+        this.renderImages();
       });
     }
+  }
+
+  private async addImageFiles(files: File[]): Promise<void> {
+    if (!this.controller?.current.imageSupported) {
+      new Notice(strings.input.imagesUnsupported);
+      return;
+    }
+    const images = files.filter((file) => {
+      const mime = file.type || imageMimeTypeFromName(file.name) || "";
+      return isSupportedImageMimeType(mime);
+    });
+    if (images.length === 0) {
+      if (files.length > 0) new Notice(strings.input.imageOnly);
+      return;
+    }
+    for (const file of images) {
+      if (this.images.length >= MAX_IMAGES) {
+        new Notice(strings.input.imageLimit(MAX_IMAGES));
+        break;
+      }
+      try {
+        await this.addImageFile(file);
+      } catch (error) {
+        new Notice(`${strings.input.imageFailed} ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  private async addImageFile(file: File): Promise<void> {
+    const mimeType = file.type || imageMimeTypeFromName(file.name) || "";
+    if (!isSupportedImageMimeType(mimeType)) throw new Error(strings.input.imageOnly);
+    if (file.size > MAX_SOURCE_IMAGE_BYTES) throw new Error(strings.input.imageTooLarge);
+
+    const existing = this.existingVaultImage(file);
+    const blob = existing
+      ? new Blob([await this.app.vault.readBinary(existing)], { type: mimeType })
+      : file;
+    const prepared = await prepareImage(blob, mimeType);
+    const encodedBytes = this.images.reduce((sum, image) => sum + image.encodedBytes, 0);
+    if (encodedBytes + prepared.encodedBytes > MAX_TOTAL_IMAGE_BYTES) {
+      throw new Error(strings.input.imageLimitBytes);
+    }
+
+    let path: string;
+    if (existing) {
+      path = existing.path;
+    } else {
+      const filename = this.imageFileName(file, prepared.mimeType);
+      path = await this.app.fileManager.getAvailablePathForAttachment(filename, this.activeSourcePath());
+      await this.ensureVaultFolder(path);
+      await this.app.vault.createBinary(path, await file.arrayBuffer());
+    }
+    if (this.images.some((image) => image.path === path)) return;
+
+    this.images.push({
+      id: `image-${Date.now()}-${this.images.length}`,
+      label: existing?.basename ?? this.imageLabel(file.name, prepared.mimeType),
+      path,
+      mimeType: prepared.mimeType,
+      data: prepared.data,
+      encodedBytes: prepared.encodedBytes,
+      width: prepared.width,
+      height: prepared.height,
+    });
+    this.renderImages();
+  }
+
+  private existingVaultImage(file: File): TFile | undefined {
+    const adapter = this.app.vault.adapter;
+    if (!(adapter instanceof FileSystemAdapter)) return undefined;
+    const absolute = (file as File & { path?: string }).path;
+    if (!absolute) return undefined;
+    const root = adapter.getBasePath();
+    const prefix = root.endsWith("/") ? root : `${root}/`;
+    if (!absolute.startsWith(prefix)) return undefined;
+    const relative = normalizePath(absolute.slice(prefix.length));
+    const found = this.app.vault.getAbstractFileByPath(relative);
+    return found instanceof TFile ? found : undefined;
+  }
+
+  private imageFileName(file: File, mimeType: string): string {
+    const extension = imageMimeTypeFromName(file.name) ? "" : `.${mimeType === "image/jpeg" ? "jpg" : mimeType.split("/")[1]}`;
+    const name = (file.name || `Pasted image ${new Date().toISOString().replace(/[:.]/g, "-")}`)
+      .split(/[\\/]/)
+      .pop() ?? "image.png";
+    return name.includes(".") ? name : `${name}${extension || ".png"}`;
+  }
+
+  private imageLabel(name: string, mimeType: string): string {
+    return name || `image.${mimeType.split("/")[1] ?? "png"}`;
+  }
+
+  private activeSourcePath(): string {
+    return this.app.workspace.getActiveFile()?.path ?? "";
+  }
+
+  private async ensureVaultFolder(filePath: string): Promise<void> {
+    const parts = filePath.split("/").slice(0, -1);
+    let current = "";
+    for (const part of parts) {
+      current = current ? `${current}/${part}` : part;
+      if (this.app.vault.getAbstractFileByPath(current)) continue;
+      try {
+        await this.app.vault.createFolder(current);
+      } catch (error) {
+        if (!this.app.vault.getAbstractFileByPath(current)) throw error;
+      }
+    }
+  }
+
+  private onPaste(event: ClipboardEvent): void {
+    const files: File[] = [...(event.clipboardData?.files ?? [])];
+    for (const item of [...(event.clipboardData?.items ?? [])]) {
+      if (item.kind !== "file" || !item.type.startsWith("image/")) continue;
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+    const images = files.filter((file) => isSupportedImageMimeType(file.type || imageMimeTypeFromName(file.name) || ""));
+    if (images.length === 0) {
+      if (files.length > 0) new Notice(strings.input.imageOnly);
+      return;
+    }
+    event.preventDefault();
+    void this.addImageFiles(images);
   }
 
   private async send(queue: boolean): Promise<void> {
     const controller = this.controller;
     if (!controller) return;
     const text = this.inputEl.value;
-    const attachments = this.attachments.map((attachment) => attachment.block);
+    const hadText = text.trim().length > 0;
     const skills = this.selectedSkills;
-    const skillBlocks = skills.map((skill) => ({ type: "skill", name: skill.name } as ContentBlock));
-    if (!text.trim() && attachments.length === 0 && skillBlocks.length === 0) return;
+    const images = this.images;
+    if (!hadText && skills.length === 0 && images.length === 0) return;
+
     this.inputEl.value = "";
     this.hideCommandMenu();
     this.skillTrigger = undefined;
     this.resizeInput();
-    this.attachments = [];
     this.selectedSkills = [];
-    this.renderAttachments();
+    this.images = [];
     this.renderSkills();
+    this.renderImages();
     this.stickToBottom = true;
-    const label = text.trim() ? undefined : skills.map((skill) => skillLabel(skill)).join(" ");
-    await controller.send(text, [...skillBlocks, ...attachments], { queue, ...(label ? { label } : {}) });
-  }
 
-  private async attachActiveNote(): Promise<void> {
-    if (!this.controller?.current.embeddedContext) {
-      new Notice(strings.input.attachmentsUnsupported);
-      return;
+    const skillBlocks = skills.map((skill) => ({ type: "skill", name: skill.name } as ContentBlock));
+    const afterText: ContentBlock[] = [];
+    let promptText = text;
+    if (images.length > 0) {
+      if (controller.current.imageSupported) {
+        for (const image of images) {
+          afterText.push({ type: "image", mimeType: image.mimeType, data: image.data });
+        }
+        const links = images.map((image) => `![[${image.path}]]`).join("\n");
+        promptText = [promptText.trimEnd(), links].filter(Boolean).join("\n\n");
+      } else {
+        new Notice(strings.input.imagesUnsupported);
+      }
     }
-    const file = this.app.workspace.getActiveFile();
-    if (!file) {
-      new Notice(strings.input.noActiveNote);
-      return;
-    }
-    await this.attachFile(file);
-  }
 
-  private async attachFile(file: TFile): Promise<void> {
+    let references: { blocks: ContentBlock[]; warnings: string[] } = { blocks: [], warnings: [] };
     try {
-      const text = await this.app.vault.cachedRead(file);
-      this.addAttachment(file.basename, file.path, text);
-      this.inputEl.focus();
+      references = await this.buildNoteReferences(promptText, images);
     } catch (error) {
-      new Notice(`${strings.input.attachmentFailed} ${error instanceof Error ? error.message : String(error)}`);
+      references.warnings.push(strings.references.failed(error instanceof Error ? error.message : String(error)));
     }
+    afterText.push(...references.blocks);
+    this.notifyWarnings(references.warnings);
+    if (!promptText.trim() && skillBlocks.length === 0 && afterText.length === 0) return;
+
+    const label = hadText
+      ? undefined
+      : [
+          ...skills.map((skill) => skillLabel(skill)),
+          ...images.map((image) => image.label),
+        ].join(" ");
+    await controller.send(promptText, skillBlocks, { queue, ...(label ? { label } : {}), afterText });
+  }
+
+  private async buildNoteReferences(
+    text: string,
+    directImages: ImageAttachment[],
+  ): Promise<{ blocks: ContentBlock[]; warnings: string[] }> {
+    const controller = this.controller;
+    const blocks: ContentBlock[] = [];
+    const warnings: string[] = [];
+    if (!controller) return { blocks, warnings };
+    const links = extractWikiLinks(text);
+    if (links.length === 0) return { blocks, warnings };
+    if (!controller.current.embeddedContext) {
+      warnings.push(strings.references.unsupported);
+      return { blocks, warnings };
+    }
+
+    const notes = new Map<string, TFile>();
+    for (const link of links) {
+      if (link.subpath) {
+        warnings.push(strings.references.subpath(link.raw));
+        continue;
+      }
+      const file = this.app.metadataCache.getFirstLinkpathDest(link.target, this.activeSourcePath());
+      if (!file || file.extension !== "md") {
+        warnings.push(strings.references.unresolved(link.target));
+        continue;
+      }
+      notes.set(file.path, file);
+    }
+
+    let imageCount = directImages.length;
+    let imageBytes = directImages.reduce((sum, image) => sum + image.encodedBytes, 0);
+    let imageLimitWarned = false;
+    const seenImages = new Set(directImages.map((image) => image.path));
+    for (const note of notes.values()) {
+      const content = await this.app.vault.cachedRead(note);
+      blocks.push({
+        type: "resource",
+        resource: {
+          uri: `obsidian://note/${encodeURI(note.path)}`,
+          mimeType: "text/markdown",
+          text: content,
+        },
+      });
+      if (!controller.current.imageSupported) {
+        if (!imageLimitWarned && extractImageTargets(content).length > 0) {
+          warnings.push(strings.references.imagesUnsupported);
+          imageLimitWarned = true;
+        }
+        continue;
+      }
+      for (const target of extractImageTargets(content)) {
+        const imageFile = this.resolveNoteImage(target, note);
+        if (!imageFile) {
+          warnings.push(strings.references.imageMissing(target.target));
+          continue;
+        }
+        if (seenImages.has(imageFile.path)) continue;
+        if (imageCount >= MAX_IMAGES) {
+          if (!imageLimitWarned) {
+            warnings.push(strings.references.imageLimit);
+            imageLimitWarned = true;
+          }
+          break;
+        }
+        try {
+          const mimeType = imageMimeTypeFromName(imageFile.name) ?? "";
+          if (!isSupportedImageMimeType(mimeType)) {
+            warnings.push(strings.references.imageUnsupported(imageFile.name));
+            continue;
+          }
+          const bytes = await this.app.vault.readBinary(imageFile);
+          const prepared = await prepareImage(new Blob([bytes], { type: mimeType }), mimeType);
+          if (imageBytes + prepared.encodedBytes > MAX_TOTAL_IMAGE_BYTES) {
+            warnings.push(strings.references.imageLimit);
+            imageLimitWarned = true;
+            continue;
+          }
+          imageCount += 1;
+          imageBytes += prepared.encodedBytes;
+          seenImages.add(imageFile.path);
+          blocks.push({
+            type: "image",
+            mimeType: prepared.mimeType,
+            data: prepared.data,
+            uri: `obsidian://vault/${encodeURI(imageFile.path)}`,
+          });
+        } catch (error) {
+          warnings.push(strings.references.imageFailed(imageFile.name));
+        }
+      }
+    }
+    return { blocks, warnings };
+  }
+
+  private resolveNoteImage(target: ImageTarget, note: TFile): TFile | undefined {
+    const direct = this.app.metadataCache.getFirstLinkpathDest(target.target, note.path);
+    if (direct instanceof TFile && imageMimeTypeFromName(direct.name)) return direct;
+    if (target.kind !== "markdown") return undefined;
+    try {
+      const decoded = decodeURIComponent(target.target.split(/[?#]/)[0] ?? "");
+      const relative = normalizePath(join(note.path, "..", decoded)).replace(/^\/+/, "");
+      const found = this.app.vault.getAbstractFileByPath(relative);
+      return found instanceof TFile && imageMimeTypeFromName(found.name) ? found : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private notifyWarnings(warnings: string[]): void {
+    const unique = [...new Set(warnings)];
+    if (unique.length === 0) return;
+    const shown = unique.slice(0, 3).join("\n");
+    new Notice(unique.length > 3 ? `${shown}\nほか ${unique.length - 3} 件` : shown);
   }
 
   private onInput(): void {
     this.resizeInput();
     this.updateSkillTrigger();
     this.updateCommandMenu();
-    if (this.mentionOpen || this.skillTrigger) return;
-    const position = this.inputEl.selectionStart ?? this.inputEl.value.length;
-    if (position !== this.inputEl.selectionEnd) return;
-    if (position <= 0 || this.inputEl.value[position - 1] !== "@") return;
-    this.openFileMention(position - 1, position);
   }
 
   private updateSkillTrigger(): void {
@@ -1158,73 +1456,22 @@ export class AgentBridgeChatView extends ItemView {
     this.skillTrigger = { start: position - 1 };
   }
 
-  private openFileMention(start: number, end: number): void {
-    if (!this.controller?.current.embeddedContext) {
-      new Notice(strings.input.attachmentsUnsupported);
-      return;
-    }
-    this.mentionOpen = true;
-    const removeTrigger = () => {
-      const value = this.inputEl.value;
-      if (value.slice(start, end) === "@") {
-        this.inputEl.value = value.slice(0, start) + value.slice(end);
-        this.inputEl.setSelectionRange(start, start);
-      }
-      this.resizeInput();
-      this.mentionOpen = false;
-    };
-    new FileAttachmentModal(
-      this.app,
-      (file) => {
-        removeTrigger();
-        void this.attachFile(file);
-      },
-      removeTrigger,
-    ).open();
-  }
-
-  private async attachSelection(): Promise<void> {
-    if (!this.controller?.current.embeddedContext) {
-      new Notice(strings.input.attachmentsUnsupported);
-      return;
-    }
-    const editor = this.app.workspace.activeEditor?.editor;
-    const selection = editor?.getSelection();
-    if (!editor || !selection) {
-      new Notice(strings.input.noSelection);
-      return;
-    }
-    const file = this.app.workspace.activeEditor?.file;
-    const from = editor.offsetToPos(editor.posToOffset(editor.getCursor("from")));
-    const label = file ? `${file.basename}:${from.line + 1}` : strings.input.attachment;
-    this.addAttachment(label, file?.path ?? "selection.md", selection);
-  }
-
-  private addAttachment(label: string, path: string, text: string): void {
-    this.attachments.push({
-      id: String(this.attachments.length + 1),
-      label,
-      block: { type: "resource", resource: { uri: `obsidian://note/${encodeURI(path)}`, mimeType: "text/markdown", text } },
-    });
-    this.renderAttachments();
-  }
-
   private onKeydown(event: KeyboardEvent): void {
     // Leave composition (for example Japanese IME) alone.
     if (event.isComposing || event.keyCode === 229) return;
-    if (this.commandMenuEl.classList.contains("is-visible") && this.visibleCommands.length > 0) {
+    const itemCount = this.commandMenuMode === "wiki" ? this.visibleWikiFiles.length : this.visibleCommands.length;
+    if (this.commandMenuEl.classList.contains("is-visible") && itemCount > 0) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
         const delta = event.key === "ArrowDown" ? 1 : -1;
-        this.commandMenuIndex = (this.commandMenuIndex + delta + this.visibleCommands.length) % this.visibleCommands.length;
+        this.commandMenuIndex = (this.commandMenuIndex + delta + itemCount) % itemCount;
         this.commandMenuSignature = "";
         this.updateCommandMenu();
         return;
       }
       if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
         event.preventDefault();
-        const command = this.visibleCommands[this.commandMenuIndex];
-        if (command) this.chooseEntry(command);
+        this.chooseVisible(this.commandMenuIndex);
         return;
       }
       if (event.key === "Escape") {
@@ -1254,19 +1501,88 @@ export class AgentBridgeChatView extends ItemView {
     return segment.slice(1);
   }
 
+  private wikiQuery(): { start: number; query: string } | undefined {
+    const value = this.inputEl.value;
+    const position = this.inputEl.selectionStart ?? value.length;
+    if (position !== this.inputEl.selectionEnd) return undefined;
+    const open = value.lastIndexOf("[[", position);
+    if (open < 0) return undefined;
+    const close = value.indexOf("]]", open + 2);
+    if (close !== -1 && close < position) return undefined;
+    const query = value.slice(open + 2, position);
+    if (!query && close === -1 && position !== open + 2) return undefined;
+    if (/\n|\|/.test(query)) return undefined;
+    if (isInsideCode(value, open)) return undefined;
+    return { start: open, query };
+  }
+
   private updateCommandMenu(): void {
     const state = this.controller?.current.session;
     const commandQuery = this.commandQuery();
     const skillQuery = this.skillQuery();
-    const mode = commandQuery !== undefined ? "command" : skillQuery !== undefined ? "skill" : undefined;
-    if (!state || mode === undefined) {
+    const wiki = this.wikiQuery();
+    const mode = commandQuery !== undefined
+      ? "command"
+      : skillQuery !== undefined
+        ? "skill"
+        : wiki
+          ? "wiki"
+          : undefined;
+    if (mode === undefined || (mode !== "wiki" && !state)) {
       this.hideCommandMenu();
       return;
     }
+
+    if (mode === "wiki" && wiki) {
+      let files = this.app.vault.getMarkdownFiles();
+      if (wiki.query.trim()) {
+        const fuzzy = prepareFuzzySearch(wiki.query.trim());
+        files = files
+          .map((file) => ({ file, match: fuzzy(`${file.basename} ${file.path}`) }))
+          .filter((entry): entry is { file: TFile; match: NonNullable<typeof entry.match> } => Boolean(entry.match))
+          .sort((left, right) => right.match.score - left.match.score)
+          .map((entry) => entry.file)
+          .slice(0, 8);
+      } else {
+        files = files.sort((left, right) => right.stat.mtime - left.stat.mtime).slice(0, 8);
+      }
+      if (files.length === 0) {
+        this.hideCommandMenu();
+        return;
+      }
+      this.commandMenuMode = "wiki";
+      this.visibleWikiFiles = files;
+      this.visibleCommands = [];
+      this.commandMenuEl.setAttr("aria-label", strings.wiki.menu);
+      if (this.commandMenuIndex >= files.length) this.commandMenuIndex = 0;
+      const signature = `wiki|${wiki.query}|${files.map((file) => file.path).join(",")}|${this.commandMenuIndex}`;
+      if (signature === this.commandMenuSignature) return;
+      this.commandMenuSignature = signature;
+      this.commandMenuEl.empty();
+      files.forEach((file, index) => {
+        const selected = index === this.commandMenuIndex;
+        const item = this.commandMenuEl.createDiv({
+          cls: `agent-bridge-command-item${selected ? " is-selected" : ""}`,
+          attr: { role: "option", "aria-selected": String(selected) },
+        });
+        const head = item.createDiv({ cls: "agent-bridge-command-head" });
+        head.createSpan({ cls: "agent-bridge-command-name", text: file.basename });
+        const folder = file.parent?.path;
+        if (folder) head.createSpan({ cls: "agent-bridge-command-hint", text: folder });
+        item.createDiv({ cls: "agent-bridge-command-description", text: file.path });
+        item.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+          this.chooseVisible(index);
+        });
+      });
+      this.commandMenuEl.addClass("is-visible");
+      return;
+    }
+
     const query = (mode === "command" ? commandQuery : skillQuery) ?? "";
     const source = mode === "command"
-      ? slashCommandsOf(state)
-      : skillEntriesOf(state).filter((command) => command.type === "command" || this.controller?.current.skillSupported);
+      ? slashCommandsOf(state!)
+      : skillEntriesOf(state!).filter((command) => command.type === "command" || this.controller?.current.skillSupported);
     const searchName = (command: SlashCommand) =>
       mode === "skill" && command.name.startsWith("$") ? command.name.slice(1) : command.name;
     const commands = source
@@ -1277,8 +1593,9 @@ export class AgentBridgeChatView extends ItemView {
       return;
     }
     this.commandMenuMode = mode;
-    this.commandMenuEl.setAttr("aria-label", mode === "skill" ? strings.skills.menu : strings.input.commandMenu);
     this.visibleCommands = commands;
+    this.visibleWikiFiles = [];
+    this.commandMenuEl.setAttr("aria-label", mode === "skill" ? strings.skills.menu : strings.input.commandMenu);
     if (this.commandMenuIndex >= commands.length) this.commandMenuIndex = 0;
     const signature = `${mode}|${query}|${commands.map((command) => command.name).join(",")}|${this.commandMenuIndex}`;
     if (signature === this.commandMenuSignature) return;
@@ -1301,7 +1618,7 @@ export class AgentBridgeChatView extends ItemView {
       item.createDiv({ cls: "agent-bridge-command-description", text: command.description });
       item.addEventListener("mousedown", (event) => {
         event.preventDefault();
-        this.chooseEntry(command);
+        this.chooseVisible(index);
       });
     });
     this.commandMenuEl.addClass("is-visible");
@@ -1313,11 +1630,35 @@ export class AgentBridgeChatView extends ItemView {
     this.commandMenuSignature = "";
     this.commandMenuIndex = 0;
     this.visibleCommands = [];
+    this.visibleWikiFiles = [];
   }
 
-  private chooseEntry(command: SlashCommand): void {
+  private chooseVisible(index: number): void {
+    if (this.commandMenuMode === "wiki") {
+      const file = this.visibleWikiFiles[index];
+      if (file) this.chooseWiki(file);
+      return;
+    }
+    const command = this.visibleCommands[index];
+    if (!command) return;
     if (this.commandMenuMode === "skill") this.chooseSkill(command);
     else this.chooseCommand(command);
+  }
+
+  private chooseWiki(file: TFile): void {
+    const trigger = this.wikiQuery();
+    const value = this.inputEl.value;
+    const start = trigger?.start ?? value.lastIndexOf("[[");
+    if (start < 0) return;
+    const position = this.inputEl.selectionStart ?? value.length;
+    const linktext = this.app.metadataCache.fileToLinktext(file, this.activeSourcePath(), true);
+    const close = value.slice(position, position + 2) === "]]" ? position + 2 : position;
+    this.inputEl.value = `${value.slice(0, start)}[[${linktext}]]${value.slice(close)}`;
+    this.hideCommandMenu();
+    this.inputEl.focus();
+    const cursor = start + linktext.length + 4;
+    this.inputEl.setSelectionRange(cursor, cursor);
+    this.resizeInput();
   }
 
   private chooseSkill(command: SlashCommand): void {

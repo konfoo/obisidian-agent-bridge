@@ -84,6 +84,26 @@ describe("transcript markdown", () => {
     expect(turnMarkdown(state, "u1")).toContain("list models");
   });
 
+
+  it("drops reference and image blocks while keeping wikilinks", () => {
+    const userWithRefs: SessionEntity = {
+      kind: "message",
+      type: "user_message",
+      id: "u1",
+      content: [
+        { type: "text", text: "Use [[Note]]" },
+        { type: "resource", resource: { uri: "obsidian://note/Note.md", mimeType: "text/markdown", text: "secret" } },
+        { type: "image", mimeType: "image/png", data: "abc" },
+      ],
+      rev: 1,
+    };
+    const state = stateWith([userWithRefs, agent("a1", "done")]);
+    const markdown = turnMarkdown(state, "u1", { normalizeLinks: (text) => text.replace("[[Note]]", "[[folder/Note]]") });
+    expect(markdown).toContain("[[folder/Note]]");
+    expect(markdown).not.toContain("secret");
+    expect(markdown).not.toContain("abc");
+  });
+
   it("includes a patch from a diff tool call", () => {
     const state = stateWith([
       user("u1", "edit"),

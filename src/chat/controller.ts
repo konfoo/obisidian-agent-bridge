@@ -85,6 +85,8 @@ export interface ChatSnapshot {
   agent?: { name: string; version?: string };
   steeringSupported: boolean;
   embeddedContext: boolean;
+  /** The agent accepts image blocks. */
+  imageSupported: boolean;
   /** The agent accepts structured `skill` content blocks. */
   skillSupported: boolean;
   /** Skill blocks may appear anywhere and more than once in a prompt. */
@@ -169,6 +171,7 @@ export class ChatController {
     phase: "idle",
     steeringSupported: false,
     embeddedContext: false,
+    imageSupported: false,
     skillSupported: false,
     skillInline: false,
     supportsResume: false,
@@ -271,6 +274,7 @@ export class ChatController {
         agent: { name: info.agentName, version: info.agentVersion },
         steeringSupported: info.steeringSupported,
         embeddedContext: info.embeddedContext,
+        imageSupported: info.imageSupported,
         skillSupported: info.skillSupported,
         skillInline: info.skillInline,
         supportsResume: info.supportsResume,
@@ -442,6 +446,7 @@ export class ChatController {
         agent: { name: info.agentName, version: info.agentVersion },
         steeringSupported: info.steeringSupported,
         embeddedContext: info.embeddedContext,
+        imageSupported: info.imageSupported,
         skillSupported: info.skillSupported,
         skillInline: info.skillInline,
         supportsResume: info.supportsResume,
@@ -481,14 +486,19 @@ export class ChatController {
   async send(
     text: string,
     attachments: ContentBlock[] = [],
-    options: { queue?: boolean; label?: string } = {},
+    options: { queue?: boolean; label?: string; afterText?: ContentBlock[] } = {},
   ): Promise<void> {
     const content = text.trim();
-    if (!content && attachments.length === 0) return;
+    const afterText = options.afterText ?? [];
+    if (!content && attachments.length === 0 && afterText.length === 0) return;
     const input: PendingInput = {
       localId: this.newId(),
       label: options.label ?? (content || "添付"),
-      blocks: [...attachments, ...(content ? [{ type: "text", text: content } as ContentBlock] : [])],
+      blocks: [
+        ...attachments,
+        ...(content ? [{ type: "text", text: content } as ContentBlock] : []),
+        ...afterText,
+      ],
       state: options.queue ? "queued" : "sending",
       via: options.queue ? "queue" : "prompt",
       idempotencyKey: this.newId(),
