@@ -1,0 +1,133 @@
+/**
+ * Narrow, structural types for the parts of ACP v2 session updates this plugin relies on.
+ * They intentionally avoid importing SDK schema types so the reducer stays testable and
+ * decoupled from SDK version churn.
+ */
+
+export interface ContentBlock {
+  type: string;
+  text?: string;
+  [key: string]: unknown;
+}
+
+/** One `session/update` notification payload (`params.update`). */
+export interface SessionUpdate {
+  sessionUpdate: string;
+  [key: string]: unknown;
+}
+
+export interface MessageEntity {
+  kind: "message";
+  /** `agent_message`, `agent_thought`, `user_message` or `session_message`. */
+  type: string;
+  id: string;
+  content: ContentBlock[];
+  /** Bumped on every change; lets views skip unchanged entities. */
+  rev: number;
+}
+
+export interface ToolCallEntity {
+  kind: "tool_call";
+  id: string;
+  status?: string;
+  title?: string;
+  toolKind?: string;
+  content: ContentBlock[];
+  /** Merged fields of every update so far (rawInput, locations, diff, ...). */
+  raw: Record<string, unknown>;
+  rev: number;
+}
+
+export interface UnknownEntity {
+  kind: "unknown";
+  sessionUpdate: string;
+  raw: unknown;
+  rev: number;
+}
+
+export type SessionEntity = MessageEntity | ToolCallEntity | UnknownEntity;
+
+export type ForegroundState = "unknown" | "running" | "requires_action" | "idle";
+
+export interface BackgroundItem {
+  type: string;
+  [key: string]: unknown;
+}
+
+/** An agent-owned terminal shown next to its tool call. */
+export interface TerminalState {
+  id: string;
+  command?: string;
+  cwd?: string;
+  output: string;
+  exitStatus?: unknown;
+  rev: number;
+}
+
+export interface SessionNotice {
+  seq: number;
+  severity: string;
+  title: string;
+  description?: string;
+}
+
+export interface SessionState {
+  sessionId: string;
+  /** Entities in first-seen order. An entity's timeline position never changes. */
+  entities: SessionEntity[];
+  foreground: ForegroundState;
+  /** Present on the idle update that ended foreground work. */
+  stopReason?: string;
+  /** Error carried by an idle update whose stop reason is `error`. */
+  error?: { code?: number; message: string };
+  /** `undefined` means the agent has not reported a background list. */
+  background?: BackgroundItem[];
+  title?: string;
+  usage?: { used?: number; size?: number; tokens?: unknown };
+  notices: SessionNotice[];
+  /** Terminals reported by the agent, keyed by terminal id. */
+  terminals: Record<string, TerminalState>;
+  /** Bumped on every state change. */
+  rev: number;
+}
+
+export function createSessionState(sessionId: string): SessionState {
+  return { sessionId, entities: [], foreground: "unknown", notices: [], terminals: {}, rev: 0 };
+}
+
+export function entityKey(entity: SessionEntity): string {
+  return entity.kind === "tool_call" ? `tool_call:${entity.id}` : entity.kind === "message" ? `${entity.type}:${entity.id}` : `unknown:${(entity.raw as { id?: string })?.id ?? ""}:${entity.sessionUpdate}`;
+}
+
+/** Human readable text of content blocks; non-text blocks become short placeholders. */
+export function textOf(content: ContentBlock[] | undefined): string {
+  if (!content) return "";
+  const parts: string[] = [];
+  for (const block of content) {
+    if (typeof block.text === "string") parts.push(block.text);
+    else if (block.type === "image") parts.push("[image]");
+    else if (block.type === "audio") parts.push("[audio]");
+    else if (block.type === "resource_link") parts.push(`[添付: ${resourceLabel(String(block.uri ?? ""))}]`);
+    else if (block.type === "resource") parts.push(`[添付: ${resourceLabel(String((block.resource as { uri?: string })?.uri ?? ""))}]`);
+    else if (block.type === "diff") parts.push("[diff]");
+    else parts.push(`[${block.type}]`);
+  }
+  return parts.join("");
+}
+
+/** A short, human-readable name for an attached resource URI. */
+export function resourceLabel(uri: string): string {
+  if (!uri) return "リソース";
+  try {
+    const path = new URL(uri).pathname;
+    const name = decodeURIComponent(path.split("/").filter(Boolean).pop() ?? "");
+    return name.replace(/\.[A-Za-z0-9]+$/, "") || name || uri;
+  } catch {
+    return uri;
+  }
+}
+
+export function toArray<T>(value: T | T[] | undefined | null): T[] {
+  if (value === undefined || value === null) return [];
+  return Array.isArray(value) ? value : [value];
+}

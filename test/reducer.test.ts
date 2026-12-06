@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest";
+import { applySessionUpdate } from "../src/session/reducer";
+import { createSessionState, entityKey, textOf } from "../src/session/state";
+
+const chunk = (sessionUpdate: string, rest: Record<string, unknown>) => ({ sessionUpdate, ...rest });
+
+describe("session reducer", () => {
+  it("creates entities in first-seen order and patches them in place", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("state_update", { state: "running" }));
+    state = applySessionUpdate(state, chunk("agent_message_chunk", { messageId: "m1", content: { type: "text", text: "Hel" } }));
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "t1", title: "ls", status: "in_progress" }));
+    state = applySessionUpdate(state, chunk("agent_message_chunk", { messageId: "m1", content: { type: "text", text: "lo" } }));
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "t1", status: "completed", title: null }));
+    state = applySessionUpdate(state, chunk("state_update", { state: "idle", stopReason: "end_turn" }));
+
+    expect(state.entities.map(entityKey)).toEqual(["agent_message:m1", "tool_call:t1"]);
+    expect(state.entities[0]).toMatchObject({ kind: "message", content: [{ text: "Hel" }, { text: "lo" }] });
+    expect(textOf((state.entities[0] as unknown as { content: never }).content)).toBe("Hello");
+    // Patch semantics: a later update changes given fields and clears fields set to null.
+    expect(state.entities[1]).toMatchObject({ kind: "tool_call", status: "completed" });
+    expect((state.entities[1] as { title?: string }).title).toBeUndefined();
+    expect(state.foreground).toBe("idle");
+    expect(state.stopReason).toBe("end_turn");
+  });
+
+  it("keeps message types separate even when they share an id", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("agent_thought_chunk", { messageId: "x", content: { type: "text", text: "thinking" } }));
+    state = applySessionUpdate(state, chunk("agent_message_chunk", { messageId: "x", content: { type: "text", text: "answer" } }));
+    expect(state.entities.map(entityKey)).toEqual(["agent_thought:x", "agent_message:x"]);
+  });
+
+  it("replaces content on a full message update and leaves it when content is omitted", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("agent_message_chunk", { messageId: "m", content: { type: "text", text: "a" } }));
+    state = applySessionUpdate(state, chunk("agent_message", { messageId: "m" }));
+    expect(textOf((state.entities[0] as unknown as { content: never }).content)).toBe("a");
+    state = applySessionUpdate(state, chunk("agent_message", { messageId: "m", content: [{ type: "text", text: "b" }] }));
+    expect(textOf((state.entities[0] as unknown as { content: never }).content)).toBe("b");
+  });
+
+  it("records errors and background work on the idle update", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("state_update", { state: "running", background: [] }));
+    state = applySessionUpdate(
+      state,
+      chunk("state_update", { state: "idle", stopReason: "error", error: { code: -32603, message: "boom" }, background: [{ type: "terminal", terminalId: "t" }] }),
+    );
+    expect(state.error).toEqual({ code: -32603, message: "boom" });
+    expect(state.background).toHaveLength(1);
+  });
+
+  it("clears the previous stop reason when work starts again", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("state_update", { state: "idle", stopReason: "cancelled" }));
+    state = applySessionUpdate(state, chunk("state_update", { state: "running" }));
+    expect(state.stopReason).toBeUndefined();
+    expect(state.foreground).toBe("running");
+  });
+
+  it("collects notices and usage without touching the timeline", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("notice", { severity: "warning", title: "MCP unavailable", description: "Continuing." }));
+    state = applySessionUpdate(state, chunk("usage_update", { used: 10, size: 100 }));
+    expect(state.notices).toHaveLength(1);
+    expect(state.usage).toEqual({ used: 10, size: 100, tokens: undefined });
+    expect(state.entities).toHaveLength(0);
+  });
+
+  it("keeps unknown update variants once per entity id", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("plan_update", { planId: "p1", plan: { entries: [] } }));
+    state = applySessionUpdate(state, chunk("plan_update", { planId: "p1", plan: { entries: [1] } }));
+    expect(state.entities).toHaveLength(1);
+  });
+});
+
+describe("terminals", () => {
+  it("collects terminal output and exit status", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, { sessionUpdate: "terminal_update", terminalId: "t1", command: "ls", cwd: "/tmp" });
+    state = applySessionUpdate(state, { sessionUpdate: "terminal_output_chunk", terminalId: "t1", data: "a.txt\n" });
+    state = applySessionUpdate(state, { sessionUpdate: "terminal_output_chunk", terminalId: "t1", data: "b.txt\n" });
+    state = applySessionUpdate(state, { sessionUpdate: "terminal_update", terminalId: "t1", exitStatus: { exitCode: 0 } });
+    expect(state.terminals.t1).toMatchObject({ command: "ls", cwd: "/tmp", output: "a.txt\nb.txt\n", exitStatus: { exitCode: 0 } });
+  });
+});

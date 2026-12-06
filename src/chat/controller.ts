@@ -1,0 +1,548 @@
+import {
+  type AgentApi,
+  type AgentHandlers,
+  type ElicitationFormRequest,
+  type ElicitationResponse,
+  type PermissionRequest,
+  type PermissionResponse,
+  describeError,
+} from "../acp/connection";
+import { createSessionState, type ContentBlock, type SessionState, type SessionUpdate } from "../session/state";
+import { applySessionUpdate } from "../session/reducer";
+import type { McpBridge } from "../mcp/bridge";
+
+export type InputState = "queued" | "sending" | "accepted" | "failed" | "unconfirmed";
+
+/**
+ * A user input on its way to the agent.
+ *
+ * `accepted` means the agent inserted the message into the conversation. It does
+ * not mean the agent has acted on it; with the steering extension, `steerOutcome`
+ * says whether the input joined the running turn.
+ */
+export interface PendingInput {
+  localId: string;
+  label: string;
+  blocks: ContentBlock[];
+  state: InputState;
+  /** How the input was handed over: `queue` inputs have not been sent yet. */
+  via: "prompt" | "steer" | "queue";
+  /** Identifies one submission across retries after a lost connection. */
+  idempotencyKey?: string;
+  messageId?: string;
+  steerOutcome?: string;
+  error?: string;
+}
+
+export interface PendingPermission {
+  key: number;
+  sessionId?: string;
+  request: PermissionRequest;
+}
+
+export interface PendingElicitation {
+  key: number;
+  sessionId?: string;
+  request: ElicitationFormRequest;
+}
+
+export type Phase = "idle" | "connecting" | "ready" | "reconnecting" | "error";
+
+export interface ChatSnapshot {
+  phase: Phase;
+  /** Error text when `phase` is `error`, otherwise an informational message. */
+  detail?: string;
+  authState?: string;
+  agent?: { name: string; version?: string };
+  steeringSupported: boolean;
+  embeddedContext: boolean;
+  /** The agent can resume an existing session after a reconnect. */
+  supportsResume: boolean;
+  /** The agent is replaying history after a reconnect. */
+  replaying: boolean;
+  session?: SessionState;
+  /** Transcripts of sessions that could not be resumed, kept for reference. */
+  previousSessions: SessionState[];
+  /** Sessions the agent announced for subagents, kept for later display. */
+  childSessions: SessionState[];
+  inputs: PendingInput[];
+  /** Requests are answered one at a time, in arrival order. */
+  permission?: PendingPermission;
+  elicitation?: PendingElicitation;
+}
+
+/**
+ * A JSON-RPC error response proves the prompt was not inserted (v2 returns no
+ * error after insertion). Transport failures leave the outcome unknown.
+ */
+function isDefinitePromptFailure(error: unknown): boolean {
+  return typeof (error as { code?: unknown } | null)?.code === "number";
+}
+
+/** Whether foreground work is active. `unknown` (before the first state update) counts as inactive. */
+export function isForegroundActive(session: SessionState | undefined): boolean {
+  return session?.foreground === "running" || session?.foreground === "requires_action";
+}
+
+export interface ChatControllerOptions {
+  createAgent(handlers: AgentHandlers): AgentApi;
+  cwd: string;
+  configOptions?: Record<string, string>;
+  /** Creates client ids for submissions; tests can inject deterministic values. */
+  newId?: () => string;
+  /** Called once when the controller is disposed. */
+  onDispose?: () => void;
+  /** MCP servers the agent reaches through this conversation. */
+  mcp?: McpBridge;
+}
+
+/**
+ * Owns one conversation: the agent connection, the session state built from
+ * session updates, pending user inputs and open agent questions.
+ *
+ * The controller has no Obsidian or DOM dependencies; it publishes an immutable
+ * `ChatSnapshot` on every change and views render from that.
+ */
+export class ChatController {
+  private snapshot: ChatSnapshot = {
+    phase: "idle",
+    steeringSupported: false,
+    embeddedContext: false,
+    supportsResume: false,
+    replaying: false,
+    childSessions: [],
+    previousSessions: [],
+    inputs: [],
+  };
+  private reconnecting = false;
+  private replayCompleted = false;
+  private agent?: AgentApi;
+  private readonly children = new Map<string, SessionState>();
+  private readonly listeners = new Set<(snapshot: ChatSnapshot) => void>();
+  private readonly permissionQueue: { pending: PendingPermission; resolve: (response: PermissionResponse) => void }[] = [];
+  private readonly elicitationQueue: { pending: PendingElicitation; resolve: (response: ElicitationResponse) => void }[] = [];
+  private key = 0;
+  /** Bumped by every pushed authentication state, so a stale query result never wins. */
+  private authSeq = 0;
+  private flushing = false;
+  private disposed = false;
+  private readonly newId: () => string;
+
+  constructor(private readonly options: ChatControllerOptions) {
+    this.newId = options.newId ?? (() => crypto.randomUUID());
+  }
+
+  get current(): ChatSnapshot {
+    return this.snapshot;
+  }
+
+  get bridge(): McpBridge | undefined {
+    return this.options.mcp;
+  }
+
+  /**
+   * Reconnects after the agent process or the connection was lost and resumes
+   * the current session, replaying its history. When the agent cannot resume
+   * the session, a new session starts and the old transcript is kept aside.
+   */
+  async reconnect(): Promise<void> {
+    if (this.disposed || this.reconnecting) return;
+    const previous = this.snapshot.session;
+    if (!previous) {
+      this.agent?.dispose();
+      this.agent = undefined;
+      await this.start();
+      return;
+    }
+    if (this.snapshot.phase === "ready" || this.snapshot.phase === "connecting" || this.snapshot.phase === "reconnecting") return;
+
+    this.reconnecting = true;
+    this.patch({ phase: "reconnecting", detail: "接続を復元しています…" });
+    this.rejectPending();
+    this.agent?.dispose();
+    this.agent = undefined;
+    try {
+      await this.options.mcp?.reset();
+      const agent = this.options.createAgent(this.handlers());
+      this.agent = agent;
+      const info = await agent.connect();
+      this.patch({
+        agent: { name: info.agentName, version: info.agentVersion },
+        steeringSupported: info.steeringSupported,
+        embeddedContext: info.embeddedContext,
+        supportsResume: info.supportsResume,
+      });
+
+      if (info.supportsResume) {
+        this.replayCompleted = false;
+        // Start from an empty state; the replay rebuilds the transcript.
+        this.patch({ session: createSessionState(previous.sessionId), replaying: true });
+        try {
+          await agent.resumeSession({ sessionId: previous.sessionId, cwd: this.options.cwd, replay: true });
+          if (!this.replayCompleted) throw new Error("エージェントが履歴の再生を完了しませんでした。");
+          // Unconfirmed inputs surface in the view as a resend/discard prompt.
+          this.patch({ phase: "ready", replaying: false, detail: undefined });
+          if (this.snapshot.session?.foreground === "idle") void this.flushQueue();
+          return;
+        } catch (error) {
+          this.patch({ previousSessions: [...this.snapshot.previousSessions, previous], session: undefined, replaying: false });
+          this.markUnconfirmedLost();
+          await this.openSession();
+          this.patch({ phase: "ready", detail: `以前の会話を復元できませんでした（${describeError(error)}）。新しい会話を開始しました。` });
+          return;
+        }
+      }
+
+      this.patch({ previousSessions: [...this.snapshot.previousSessions, previous], session: undefined });
+      this.markUnconfirmedLost();
+      await this.openSession();
+      this.patch({ phase: "ready", detail: "このエージェントは会話の復元に対応していません。新しい会話を開始しました。" });
+    } catch (error) {
+      this.patch({ phase: "error", detail: describeError(error) });
+    } finally {
+      this.reconnecting = false;
+    }
+  }
+
+  subscribe(listener: (snapshot: ChatSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.snapshot);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  /** Connects to the agent and opens a session. Safe to call once per controller. */
+  async start(): Promise<void> {
+    if (this.agent || this.disposed) return;
+    const agent = this.options.createAgent(this.handlers());
+    this.agent = agent;
+    this.patch({ phase: "connecting", detail: undefined });
+    try {
+      const info = await agent.connect();
+      this.patch({
+        phase: "ready",
+        agent: { name: info.agentName, version: info.agentVersion },
+        steeringSupported: info.steeringSupported,
+        embeddedContext: info.embeddedContext,
+      });
+    } catch (error) {
+      this.reportFatal(describeError(error));
+      return;
+    }
+    const authSeq = this.authSeq;
+    void agent
+      .authStatus()
+      .then((status) => {
+        if (this.authSeq === authSeq) this.patch({ authState: status.state });
+      })
+      .catch(() => undefined);
+    await this.openSession();
+  }
+
+  /**
+   * Sends user input. While foreground work is active the input is handed to the
+   * running turn (steering); with `queue` it is held here until the agent is idle.
+   */
+  async send(text: string, attachments: ContentBlock[] = [], options: { queue?: boolean } = {}): Promise<void> {
+    const content = text.trim();
+    if (!content && attachments.length === 0) return;
+    const input: PendingInput = {
+      localId: this.newId(),
+      label: content || "添付",
+      blocks: [...attachments, ...(content ? [{ type: "text", text: content } as ContentBlock] : [])],
+      state: options.queue ? "queued" : "sending",
+      via: options.queue ? "queue" : "prompt",
+      idempotencyKey: this.newId(),
+    };
+    this.patch({ inputs: [...this.snapshot.inputs, input] });
+    if (!options.queue) {
+      await this.deliver(input.localId);
+    } else if (!isForegroundActive(this.snapshot.session)) {
+      // Nothing is running, so "after the current work" means now.
+      await this.flushQueue();
+    }
+  }
+
+  /**
+   * Adds a tool call that Agent Bridge ran itself (not the agent), so its App
+   * has a place in the timeline. Returns the tool call id.
+   */
+  recordHostToolCall(title: string): string {
+    const session = this.snapshot.session;
+    if (!session) return "";
+    const toolCallId = `local-${++this.key}`;
+    this.patch({ session: applySessionUpdate(session, { sessionUpdate: "tool_call_update", toolCallId, title, status: "completed" }) });
+    return toolCallId;
+  }
+
+  /** Removes an input that has not been sent yet. */
+  removeQueued(localId: string): void {
+    const input = this.snapshot.inputs.find((candidate) => candidate.localId === localId);
+    if (!input || input.state !== "queued") return;
+    this.patch({ inputs: this.snapshot.inputs.filter((candidate) => candidate.localId !== localId) });
+  }
+
+  /** Stops the session's foreground work. Inputs queued in this plugin are kept. */
+  async cancel(): Promise<void> {
+    const session = this.snapshot.session;
+    if (!session || !this.agent) return;
+    try {
+      await this.agent.cancel(session.sessionId);
+    } catch (error) {
+      this.patch({ detail: describeError(error) });
+    }
+  }
+
+  /** Closes the current session and opens a new one on the same connection. */
+  async newSession(): Promise<void> {
+    if (this.disposed) return;
+    if (!this.agent || this.snapshot.phase === "error") {
+      this.agent?.dispose();
+      this.agent = undefined;
+      await this.start();
+      return;
+    }
+    this.rejectPending();
+    const previous = this.snapshot.session;
+    this.patch({ session: undefined, inputs: [], previousSessions: [], detail: undefined });
+    if (previous) await this.agent.closeSession(previous.sessionId);
+    await this.openSession();
+  }
+
+  answerPermission(optionId: string | null): void {
+    const next = this.permissionQueue.shift();
+    if (!next) return;
+    next.resolve(optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
+    this.syncPending();
+  }
+
+  answerElicitation(response: ElicitationResponse): void {
+    const next = this.elicitationQueue.shift();
+    if (!next) return;
+    next.resolve(response);
+    this.syncPending();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.rejectPending();
+    this.agent?.dispose();
+    void this.options.mcp?.close();
+    this.listeners.clear();
+    this.options.onDispose?.();
+  }
+
+  private handlers(): AgentHandlers {
+    return {
+      onStatus: (status, detail) => {
+        if (status !== "error") return;
+        this.handleConnectionLoss(detail ?? "接続が切れました。");
+      },
+      onAuthState: (state) => {
+        this.authSeq += 1;
+        this.patch({ authState: state });
+      },
+      onSessionUpdate: (sessionId, update) => this.applyUpdate(sessionId, update),
+      requestPermission: (request, sessionId) =>
+        new Promise((resolve) => {
+          this.permissionQueue.push({ pending: { key: ++this.key, sessionId, request }, resolve });
+          this.syncPending();
+        }),
+      requestElicitation: (request, sessionId) =>
+        new Promise((resolve) => {
+          this.elicitationQueue.push({ pending: { key: ++this.key, sessionId, request }, resolve });
+          this.syncPending();
+        }),
+    };
+  }
+
+  private async openSession(): Promise<void> {
+    const agent = this.agent;
+    if (!agent) return;
+    this.children.clear();
+    try {
+      const { sessionId } = await agent.newSession({ cwd: this.options.cwd, configOptions: this.options.configOptions });
+      this.patch({ session: createSessionState(sessionId), childSessions: [] });
+    } catch (error) {
+      // For example -32000 when the agent needs the user to sign in.
+      this.patch({ detail: describeError(error) });
+    }
+  }
+
+  private async deliver(localId: string): Promise<void> {
+    const input = this.snapshot.inputs.find((candidate) => candidate.localId === localId);
+    const session = this.snapshot.session;
+    const agent = this.agent;
+    if (!input || !session || !agent) {
+      this.patchInputs([localId], { state: "failed", error: "セッションがありません。" });
+      return;
+    }
+    const active = isForegroundActive(session);
+
+    if (active && this.snapshot.steeringSupported) {
+      this.patchInputs([localId], { via: "steer" });
+      try {
+        const result = await agent.steer({ sessionId: session.sessionId, prompt: input.blocks });
+        this.patchInputs([localId], { state: "accepted", steerOutcome: result.outcome ?? "unknown" });
+        return;
+      } catch (error) {
+        // Only an agent without the extension falls back to a normal prompt.
+        if ((error as { code?: unknown } | null)?.code !== -32601) {
+          this.patchInputs([localId], { state: "failed", error: describeError(error) });
+          return;
+        }
+      }
+    }
+
+    this.patchInputs([localId], { via: "prompt" });
+    const idempotencyKey = input.idempotencyKey ?? this.newId();
+    this.patchInputs([localId], { idempotencyKey });
+    try {
+      const { messageId } = await agent.prompt({ sessionId: session.sessionId, prompt: input.blocks, idempotencyKey });
+      this.patchInputs([localId], { state: "accepted", messageId });
+    } catch (error) {
+      // A transport failure leaves it unknown whether the message was inserted.
+      if (isDefinitePromptFailure(error)) this.patchInputs([localId], { state: "failed", error: describeError(error) });
+      else this.patchInputs([localId], { state: "unconfirmed" });
+    }
+  }
+
+  private applyUpdate(sessionId: string, update: SessionUpdate): void {
+    if (update.sessionUpdate === "replay_complete" && sessionId === this.snapshot.session?.sessionId) {
+      this.replayCompleted = true;
+      this.patch({ replaying: false });
+      return;
+    }
+    const current = this.snapshot.session;
+    if (!current || sessionId !== current.sessionId) {
+      const child = this.children.get(sessionId) ?? createSessionState(sessionId);
+      this.children.set(sessionId, applySessionUpdate(child, update));
+      this.patch({ childSessions: [...this.children.values()] });
+      return;
+    }
+    const session = applySessionUpdate(current, update);
+    this.patch({ session });
+    if (session.foreground === "idle" && current.foreground !== "idle") this.flushQueue();
+  }
+
+  /** Sends every queued input as one prompt once the agent is idle. */
+  private async flushQueue(): Promise<void> {
+    if (this.flushing) return;
+    const session = this.snapshot.session;
+    const queued = this.snapshot.inputs.filter((input) => input.state === "queued");
+    if (!session || !this.agent || queued.length === 0 || this.snapshot.phase !== "ready") return;
+    this.flushing = true;
+    const ids = queued.map((input) => input.localId);
+    try {
+      this.patchInputs(ids, { state: "sending", via: "prompt" });
+      const { messageId } = await this.agent.prompt({
+        sessionId: session.sessionId,
+        prompt: queued.flatMap((input) => input.blocks),
+        idempotencyKey: this.newId(),
+      });
+      this.patchInputs(ids, { state: "accepted", messageId });
+    } catch (error) {
+      this.patchInputs(ids, { state: "failed", error: describeError(error) });
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  private handleConnectionLoss(detail: string): void {
+    this.rejectPending();
+    const sending = new Set(this.snapshot.inputs.filter((input) => input.state === "sending").map((input) => input.localId));
+    this.patch({
+      inputs: this.snapshot.inputs.map((input) => {
+        if (!sending.has(input.localId)) return input;
+        if (input.via === "steer") {
+          return { ...input, state: "failed" as const, error: "接続が切れたため、追加指示が反映されたか確認できません。" };
+        }
+        return { ...input, state: "unconfirmed" as const };
+      }),
+      phase: "error",
+      detail,
+    });
+  }
+
+  /** Marks inputs that belonged to a session that could not be resumed. */
+  /** Drops prompts whose delivery could not be confirmed. */
+  discardUnconfirmedPrompts(): void {
+    this.patchInputs(
+      this.snapshot.inputs.filter((input) => input.state === "unconfirmed").map((input) => input.localId),
+      { state: "failed", error: "送信状況を確認できないため取り消しました。" },
+    );
+    this.patch({ detail: undefined });
+  }
+
+  private markUnconfirmedLost(): void {
+    this.patchInputs(
+      this.snapshot.inputs.filter((input) => input.state === "unconfirmed").map((input) => input.localId),
+      { state: "failed", error: "会話を復元できなかったため、送信状況を確認できません。" },
+    );
+  }
+
+  /**
+   * Retries prompts whose response was lost, reusing their idempotency keys.
+   *
+   * The user decides this: a resume does not prove the agent kept the keys, so
+   * an automatic resend could insert the message twice.
+   */
+  async retryUnconfirmedPrompts(): Promise<void> {
+    const agent = this.agent;
+    const session = this.snapshot.session;
+    if (!agent || !session) return;
+    for (const input of this.snapshot.inputs.filter((candidate) => candidate.state === "unconfirmed")) {
+      this.patchInputs([input.localId], { state: "sending" });
+      try {
+        const { messageId } = await agent.prompt({
+          sessionId: session.sessionId,
+          prompt: input.blocks,
+          idempotencyKey: input.idempotencyKey ?? this.newId(),
+        });
+        this.patchInputs([input.localId], { state: "accepted", messageId });
+      } catch (error) {
+        // Still unknown whether it was inserted; keep it retryable.
+        if (isDefinitePromptFailure(error)) this.patchInputs([input.localId], { state: "failed", error: describeError(error) });
+        else this.patchInputs([input.localId], { state: "unconfirmed" });
+      }
+    }
+  }
+
+  private syncPending(): void {
+    this.patch({
+      permission: this.permissionQueue[0]?.pending,
+      elicitation: this.elicitationQueue[0]?.pending,
+    });
+  }
+
+  private rejectPending(): void {
+    for (const next of this.permissionQueue.splice(0)) next.resolve({ outcome: { outcome: "cancelled" } });
+    for (const next of this.elicitationQueue.splice(0)) next.resolve({ action: "cancel" });
+    this.patch({ permission: undefined, elicitation: undefined });
+  }
+
+  private reportFatal(detail: string): void {
+    this.rejectPending();
+    this.patchInputs(
+      this.snapshot.inputs.filter((input) => input.state === "sending").map((input) => input.localId),
+      { state: "failed", error: detail },
+    );
+    this.patch({ phase: "error", detail });
+  }
+
+  private patchInputs(localIds: string[], changes: Partial<PendingInput>): void {
+    if (localIds.length === 0) return;
+    const ids = new Set(localIds);
+    this.patch({
+      inputs: this.snapshot.inputs.map((input) => (ids.has(input.localId) ? { ...input, ...changes } : input)),
+    });
+  }
+
+  private patch(changes: Partial<ChatSnapshot>): void {
+    if (this.disposed) return;
+    this.snapshot = { ...this.snapshot, ...changes };
+    for (const listener of this.listeners) listener(this.snapshot);
+  }
+}

@@ -1,0 +1,529 @@
+/* Agent Bridge. Colors and sizes come from Obsidian's CSS variables so the
+   plugin follows the user's theme. */
+
+.agent-bridge {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* Toolbar */
+
+.agent-bridge-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding: var(--size-4-2) var(--size-4-3);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.agent-bridge-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-3);
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.agent-bridge-status::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.agent-bridge-status[data-state="running"]::before {
+  background: var(--interactive-accent);
+}
+
+.agent-bridge-status[data-state="requires_action"]::before {
+  background: var(--text-warning);
+}
+
+.agent-bridge-status[data-state="error"]::before {
+  background: var(--text-error);
+}
+
+.agent-bridge-toolbar-spacer {
+  flex: 1;
+}
+
+.agent-bridge-toolbar-button {
+  display: none;
+}
+
+.agent-bridge-toolbar-button.is-visible {
+  display: inline-flex;
+}
+
+/* Timeline */
+
+.agent-bridge-scroller {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--size-4-3);
+}
+
+.agent-bridge-banners:empty,
+.agent-bridge-inputs:empty,
+.agent-bridge-attachments:empty {
+  display: none;
+}
+
+.agent-bridge-banner {
+  margin-bottom: var(--size-4-2);
+  padding: var(--size-2-3) var(--size-4-2);
+  border-radius: var(--radius-s);
+  font-size: var(--font-ui-small);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.agent-bridge-banner.is-error {
+  background: var(--background-modifier-error);
+  color: var(--text-normal);
+}
+
+.agent-bridge-banner.is-warning {
+  background: var(--background-modifier-hover);
+  color: var(--text-warning);
+}
+
+.agent-bridge-entity {
+  margin-bottom: var(--size-4-3);
+}
+
+.agent-bridge-message-body > :first-child {
+  margin-top: 0;
+}
+
+.agent-bridge-message-body > :last-child {
+  margin-bottom: 0;
+}
+
+.agent-bridge-message-body.agent-bridge-plain {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.agent-bridge-entity-user-message {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.agent-bridge-entity-user-message .agent-bridge-message-body {
+  max-width: 85%;
+  padding: var(--size-2-3) var(--size-4-2);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+
+.agent-bridge-entity-session-message {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.agent-bridge-thought {
+  padding-left: var(--size-4-2);
+  border-left: 2px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.agent-bridge-thought summary {
+  cursor: pointer;
+  color: var(--text-faint);
+}
+
+.agent-bridge-thought-text {
+  margin-top: var(--size-2-2);
+  white-space: pre-wrap;
+}
+
+/* Tool calls */
+
+.agent-bridge-tool {
+  padding: var(--size-2-2) var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  font-size: var(--font-ui-small);
+}
+
+.agent-bridge-tool-head {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-3);
+}
+
+.agent-bridge-tool-icon {
+  display: inline-flex;
+  color: var(--text-muted);
+}
+
+.agent-bridge-tool[data-status="in_progress"] .agent-bridge-tool-icon {
+  color: var(--interactive-accent);
+}
+
+.agent-bridge-tool[data-status="in_progress"] .agent-bridge-tool-icon svg {
+  animation: agent-bridge-spin 1s linear infinite;
+}
+
+.agent-bridge-tool[data-status="completed"] .agent-bridge-tool-icon {
+  color: var(--text-success);
+}
+
+.agent-bridge-tool[data-status="failed"] .agent-bridge-tool-icon {
+  color: var(--text-error);
+}
+
+.agent-bridge-tool-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-bridge-tool-status {
+  color: var(--text-faint);
+}
+
+.agent-bridge-tool-output {
+  margin-top: var(--size-2-2);
+}
+
+.agent-bridge-tool-output summary {
+  cursor: pointer;
+  color: var(--text-faint);
+}
+
+.agent-bridge-tool-output pre {
+  max-height: 260px;
+  margin: var(--size-2-2) 0 0;
+  padding: var(--size-2-3);
+  overflow: auto;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  font-size: var(--font-smaller);
+  white-space: pre-wrap;
+}
+
+@keyframes agent-bridge-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Permission requests */
+
+.agent-bridge-permission {
+  display: none;
+  padding: 0 var(--size-4-3) var(--size-2-2);
+}
+
+.agent-bridge-permission.is-visible {
+  display: block;
+}
+
+.agent-bridge-permission-card {
+  padding: var(--size-4-2) var(--size-4-3);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+
+.agent-bridge-permission-heading {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.agent-bridge-permission-title {
+  margin: var(--size-2-1) 0;
+  font-weight: var(--font-semibold);
+}
+
+.agent-bridge-permission-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--size-2-3);
+  margin-top: var(--size-2-1);
+}
+
+.agent-bridge-permission-label {
+  flex: none;
+  min-width: 70px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-faint);
+}
+
+.agent-bridge-permission-value {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.agent-bridge-permission-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--size-2-3);
+  margin-top: var(--size-4-2);
+}
+
+/* Inputs and attachments */
+
+.agent-bridge-inputs,
+.agent-bridge-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-2-2);
+  padding: 0 var(--size-4-3) var(--size-2-2);
+}
+
+.agent-bridge-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  max-width: 100%;
+  padding: var(--size-2-1) var(--size-2-3);
+  border-radius: var(--radius-xl);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+}
+
+.agent-bridge-chip-label {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-bridge-chip-state {
+  color: var(--text-muted);
+}
+
+.agent-bridge-chip[data-state="queued"] .agent-bridge-chip-state {
+  color: var(--text-warning);
+}
+
+.agent-bridge-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--size-4-4);
+  height: var(--size-4-4);
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-s);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  --icon-size: var(--icon-s);
+}
+
+.agent-bridge-chip-remove:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.agent-bridge-chip[data-state="failed"] .agent-bridge-chip-state {
+  color: var(--text-error);
+}
+
+/* Composer */
+
+.agent-bridge-composer {
+  padding: var(--size-2-3) var(--size-4-3) var(--size-4-3);
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.agent-bridge-composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--size-2-2);
+}
+
+.agent-bridge-input {
+  flex: 1;
+  resize: none;
+  max-height: 40vh;
+}
+
+.agent-bridge-composer-row .clickable-icon {
+  display: none;
+  padding: var(--size-2-2);
+  border-radius: var(--radius-s);
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.agent-bridge-composer-row .clickable-icon:hover {
+  background: var(--interactive-accent-hover);
+}
+
+.agent-bridge-composer-row .clickable-icon.is-visible {
+  display: inline-flex;
+}
+
+.agent-bridge-composer-row .clickable-icon:disabled {
+  opacity: 0.5;
+}
+
+.agent-bridge-composer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-2-2);
+  margin-top: var(--size-2-2);
+}
+
+.agent-bridge-banner.is-muted {
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+}
+
+/* MCP Apps */
+
+.agent-bridge-app-host {
+  margin-top: var(--size-2-2);
+}
+
+.agent-bridge-app-frame {
+  display: block;
+  width: 100%;
+  height: 320px;
+  border: 0;
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+}
+
+.agent-bridge-app-frame.has-border {
+  border: 1px solid var(--background-modifier-border);
+}
+
+.agent-bridge-consent-value {
+  margin: var(--size-2-1) 0 0;
+  padding: var(--size-2-2) var(--size-2-3);
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 220px;
+  overflow: auto;
+}
+
+/* Diffs in tool calls */
+
+.agent-bridge-diff {
+  margin-top: var(--size-2-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  overflow: hidden;
+}
+
+.agent-bridge-diff-head {
+  padding: var(--size-2-2) var(--size-2-3);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+}
+
+.agent-bridge-diff-file {
+  display: flex;
+  gap: var(--size-2-2);
+  align-items: baseline;
+}
+
+.agent-bridge-diff-operation {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.agent-bridge-diff-path {
+  font-family: var(--font-monospace);
+  word-break: break-all;
+}
+
+.agent-bridge-diff-more {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.agent-bridge-diff-patch {
+  margin: 0;
+  padding: var(--size-2-2) 0;
+  max-height: 320px;
+  overflow: auto;
+  background: var(--background-primary);
+  font-family: var(--font-monospace);
+  font-size: var(--font-smaller);
+  line-height: 1.4;
+}
+
+.agent-bridge-diff-line {
+  padding: 0 var(--size-2-3);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.agent-bridge-diff-line.is-add {
+  background: var(--background-modifier-success);
+}
+
+.agent-bridge-diff-line.is-remove {
+  background: var(--background-modifier-error);
+}
+
+.agent-bridge-diff-line.is-hunk {
+  color: var(--text-accent);
+  background: var(--background-secondary);
+}
+
+.agent-bridge-diff-line.is-meta {
+  color: var(--text-faint);
+}
+
+/* Previous sessions kept after a failed resume */
+
+.agent-bridge-previous-list:empty {
+  display: none;
+}
+
+.agent-bridge-previous {
+  margin-bottom: var(--size-4-3);
+  padding: var(--size-2-2) var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+}
+
+.agent-bridge-previous summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}
+
+.agent-bridge-previous-body {
+  margin-top: var(--size-2-2);
+  max-height: 240px;
+  overflow: auto;
+}
+
+.agent-bridge-previous-user,
+.agent-bridge-previous-agent {
+  margin: var(--size-2-1) 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.agent-bridge-previous-user {
+  color: var(--text-faint);
+}
+
+.agent-bridge-banner {
+  display: flex;
+  gap: var(--size-2-3);
+  align-items: center;
+  justify-content: space-between;
+}

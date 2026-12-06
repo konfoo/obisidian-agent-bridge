@@ -1,0 +1,776 @@
+import { getToolUiResourceUri } from "@modelcontextprotocol/ext-apps/app-bridge";
+import { Component, ItemView, MarkdownRenderer, Notice, Platform, setIcon, setTooltip, type WorkspaceLeaf } from "obsidian";
+import { DEMO_SERVER_NAME, DEMO_TOOL_NAME } from "../apps/demo-server";
+import { type AppHostHooks, type AppInstance, type AppMountRequest, mountApp } from "../apps/host";
+import { uiResourceFromReadResult } from "../apps/sandbox";
+import { isForegroundActive, type ChatController, type ChatSnapshot, type PendingInput } from "../chat/controller";
+import type { SessionState } from "../session/state";
+import type AgentBridgePlugin from "../main";
+import type { AgentToolCall } from "../mcp/bridge";
+import { type ContentBlock, entityKey, textOf, type SessionEntity } from "../session/state";
+import { isDiffBlock, renderDiffBlock } from "./diff";
+import { ConsentModal, type ConsentRequest, ElicitationModal } from "./modals";
+import { strings } from "./strings";
+
+export const VIEW_TYPE_AGENT_BRIDGE = "agent-bridge-chat";
+
+interface Attachment {
+  id: string;
+  label: string;
+  block: ContentBlock;
+}
+
+function iconForToolStatus(status: string | undefined): string {
+  switch (status) {
+    case "in_progress":
+      return "loader";
+    case "completed":
+      return "check";
+    case "failed":
+      return "x";
+    case "cancelled":
+      return "minus";
+    default:
+      return "circle";
+  }
+}
+
+/** Plain-text facts about the operation being approved, such as the exact command. */
+function permissionDetails(subject: unknown): { label: string; value: string }[] {
+  const info = subject as { type?: string; command?: string; cwd?: string; toolCall?: { rawInput?: unknown } } | null | undefined;
+  if (!info) return [];
+  const source: unknown = info.type === "command" ? { command: info.command, cwd: info.cwd } : info.toolCall?.rawInput;
+  if (typeof source !== "object" || source === null) return [];
+  return Object.entries(source as Record<string, unknown>)
+    .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0)
+    .map(([label, value]) => ({ label, value }));
+}
+
+function inputStateLabel(input: PendingInput): string {
+  switch (input.state) {
+    case "queued":
+      return strings.input.queued;
+    case "sending":
+      return strings.input.sending;
+    case "failed":
+      return strings.input.failed;
+    case "unconfirmed":
+      return strings.input.unconfirmed;
+    case "accepted":
+      if (input.via === "steer") {
+        switch (input.steerOutcome) {
+          case "injected":
+            return "実行中の処理に追加済み";
+          case "startedNewTurn":
+            return "新しい処理として送信済み";
+          case "promptRequired":
+            return "実行中の処理はありません";
+          case "failed":
+            return strings.input.failed;
+          default:
+            return strings.input.accepted;
+        }
+      }
+      return strings.input.accepted;
+    default:
+      return strings.input.accepted;
+  }
+}
+
+/**
+ * The chat view. It renders a `ChatSnapshot` and forwards user actions to its
+ * `ChatController`; all protocol and state logic lives outside this class.
+ */
+export class AgentBridgeChatView extends ItemView {
+  private controller?: ChatController;
+  private unsubscribe?: () => void;
+  private frame = 0;
+  private timer = 0;
+  private pendingSnapshot?: ChatSnapshot;
+  private readonly entityEls = new Map<string, HTMLElement>();
+  private readonly entityComponents = new WeakMap<HTMLElement, Component>();
+  private markdownSettled = false;
+  private permissionKey?: number;
+  private shownElicitationKey?: number;
+  private inputsSignature = "";
+  private attachments: Attachment[] = [];
+  private stickToBottom = true;
+  /** Tool calls whose App should be shown, keyed by tool call id. */
+  private readonly appRequests = new Map<string, AppMountRequest>();
+  private readonly appInstances = new Map<string, AppInstance>();
+  private readonly mountingApps = new Set<string>();
+  private localToolCallSeq = 0;
+  /** Tool calls the user approved for the rest of this conversation. */
+  private readonly allowedTools = new Set<string>();
+
+  private rootEl!: HTMLElement;
+  private statusEl!: HTMLElement;
+  private bannerEl!: HTMLElement;
+  private previousEl!: HTMLElement;
+  private previousSignature = "";
+  private scrollerEl!: HTMLElement;
+  private timelineEl!: HTMLElement;
+  private permissionEl!: HTMLElement;
+  private inputsEl!: HTMLElement;
+  private attachmentEl!: HTMLElement;
+  private inputEl!: HTMLTextAreaElement;
+  private sendButton!: HTMLButtonElement;
+  private queueButton!: HTMLButtonElement;
+  private stopButton!: HTMLButtonElement;
+
+  constructor(
+    leaf: WorkspaceLeaf,
+    private readonly plugin: AgentBridgePlugin,
+  ) {
+    super(leaf);
+  }
+
+  override getViewType(): string {
+    return VIEW_TYPE_AGENT_BRIDGE;
+  }
+
+  override getDisplayText(): string {
+    return this.controller?.current.session?.title ?? strings.viewTitle;
+  }
+
+  override getIcon(): string {
+    return "messages-square";
+  }
+
+  override async onOpen(): Promise<void> {
+    this.buildDom();
+
+    const controller = this.plugin.createChatController();
+    this.controller = controller;
+    this.unsubscribe = controller.subscribe((snapshot) => this.scheduleRender(snapshot));
+    if (controller.bridge) controller.bridge.onAgentToolCall = (call) => void this.onAgentToolCall(call);
+    await controller.start();
+  }
+
+  override async onClose(): Promise<void> {
+    if (this.frame) this.contentEl.win.cancelAnimationFrame(this.frame);
+    if (this.timer) this.contentEl.win.clearTimeout(this.timer);
+    this.frame = 0;
+    this.timer = 0;
+    this.unsubscribe?.();
+    for (const instance of this.appInstances.values()) instance.dispose();
+    this.appInstances.clear();
+    this.controller?.dispose();
+    this.controller = undefined;
+  }
+
+  /** Shows the bundled demo App in this conversation. Returns false when the demo server is off. */
+  showDemoApp(): boolean {
+    const controller = this.controller;
+    if (!controller?.bridge?.serverNames().includes(DEMO_SERVER_NAME)) {
+      new Notice(strings.notice.demoUnavailable);
+      return false;
+    }
+    const args = { message: "Obsidian から表示" };
+    const id = controller.recordHostToolCall(`${DEMO_SERVER_NAME}: ${DEMO_TOOL_NAME}`);
+    this.appRequests.set(id, {
+      serverName: DEMO_SERVER_NAME,
+      toolName: DEMO_TOOL_NAME,
+      args,
+      result: controller.bridge.callToolAsHost(DEMO_SERVER_NAME, DEMO_TOOL_NAME, args),
+    });
+    this.stickToBottom = true;
+    this.scheduleRender(controller.current);
+    return true;
+  }
+
+  /** Called by plugin commands operating on the active view. */
+  newSession(): Promise<void> {
+    return this.controller?.newSession() ?? Promise.resolve();
+  }
+
+  cancel(): Promise<void> {
+    return this.controller?.cancel() ?? Promise.resolve();
+  }
+
+  /** Tries to restore the conversation after the connection was lost. */
+  reconnect(): Promise<void> {
+    return this.controller?.reconnect() ?? Promise.resolve();
+  }
+
+  private buildDom(): void {
+    const root = this.contentEl;
+    root.empty();
+    this.rootEl = root.createDiv({ cls: "agent-bridge" });
+
+    const toolbar = this.rootEl.createDiv({ cls: "agent-bridge-toolbar" });
+    this.statusEl = toolbar.createSpan({ cls: "agent-bridge-status" });
+    toolbar.createSpan({ cls: "agent-bridge-toolbar-spacer" });
+    this.stopButton = toolbar.createEl("button", { cls: "clickable-icon agent-bridge-toolbar-button", attr: { "aria-label": strings.action.stop } });
+    setIcon(this.stopButton, "square");
+    this.stopButton.addEventListener("click", () => void this.cancel());
+    const newButton = toolbar.createEl("button", { cls: "clickable-icon", attr: { "aria-label": strings.action.newSession } });
+    setIcon(newButton, "rotate-cw");
+    newButton.addEventListener("click", () => void this.newSession());
+
+    this.scrollerEl = this.rootEl.createDiv({ cls: "agent-bridge-scroller" });
+    this.bannerEl = this.scrollerEl.createDiv({ cls: "agent-bridge-banners" });
+    this.previousEl = this.scrollerEl.createDiv({ cls: "agent-bridge-previous-list" });
+    this.timelineEl = this.scrollerEl.createDiv({ cls: "agent-bridge-timeline" });
+
+    this.permissionEl = this.rootEl.createDiv({ cls: "agent-bridge-permission" });
+    this.inputsEl = this.rootEl.createDiv({ cls: "agent-bridge-inputs" });
+
+    const composer = this.rootEl.createDiv({ cls: "agent-bridge-composer" });
+    this.attachmentEl = composer.createDiv({ cls: "agent-bridge-attachments" });
+    const row = composer.createDiv({ cls: "agent-bridge-composer-row" });
+    this.inputEl = row.createEl("textarea", {
+      cls: "agent-bridge-input",
+      attr: { rows: "1", placeholder: strings.input.placeholder, "aria-label": strings.input.placeholder },
+    });
+    this.queueButton = row.createEl("button", { cls: "clickable-icon", attr: { "aria-label": strings.input.queue } });
+    setIcon(this.queueButton, "list-plus");
+    this.sendButton = row.createEl("button", { cls: "clickable-icon agent-bridge-send", attr: { "aria-label": strings.input.send } });
+    setIcon(this.sendButton, "send");
+    const actions = composer.createDiv({ cls: "agent-bridge-composer-actions" });
+    const attachNote = actions.createEl("button", { cls: "agent-bridge-button", text: strings.input.attachNote });
+    const attachSelection = actions.createEl("button", { cls: "agent-bridge-button", text: strings.input.attachSelection });
+
+    this.registerDomEvent(this.inputEl, "keydown", (event) => this.onKeydown(event));
+    this.registerDomEvent(this.inputEl, "input", () => this.resizeInput());
+    this.registerDomEvent(this.scrollerEl, "scroll", () => {
+      this.stickToBottom = this.scrollerEl.scrollHeight - this.scrollerEl.scrollTop - this.scrollerEl.clientHeight < 80;
+    });
+    this.registerDomEvent(this.sendButton, "click", () => void this.send(false));
+    this.registerDomEvent(this.queueButton, "click", () => void this.send(true));
+    this.registerDomEvent(attachNote, "click", () => void this.attachActiveNote());
+    this.registerDomEvent(attachSelection, "click", () => void this.attachSelection());
+  }
+
+  private scheduleRender(snapshot: ChatSnapshot): void {
+    this.pendingSnapshot = snapshot;
+    if (this.frame || this.timer) return;
+    this.frame = this.contentEl.win.requestAnimationFrame(() => this.flushRender());
+    // Animation frames stop in windows that are covered or hidden; a timer keeps the view current.
+    this.timer = this.contentEl.win.setTimeout(() => this.flushRender(), 120);
+  }
+
+  private flushRender(): void {
+    if (this.frame) this.contentEl.win.cancelAnimationFrame(this.frame);
+    if (this.timer) this.contentEl.win.clearTimeout(this.timer);
+    this.frame = 0;
+    this.timer = 0;
+    if (this.pendingSnapshot) this.render(this.pendingSnapshot);
+  }
+
+  private render(snapshot: ChatSnapshot): void {
+    this.renderStatus(snapshot);
+    this.renderBanners(snapshot);
+    this.renderPreviousSessions(snapshot);
+    this.renderTimeline(snapshot);
+    this.renderPermission(snapshot);
+    this.renderInputs(snapshot);
+    this.renderComposer(snapshot);
+    this.renderAttachments();
+    if (this.stickToBottom) this.scrollerEl.scrollTop = this.scrollerEl.scrollHeight;
+  }
+
+  private renderStatus(snapshot: ChatSnapshot): void {
+    let text: string;
+    let state: string;
+    if (snapshot.phase === "error") {
+      text = strings.status.disconnected;
+      state = "error";
+    } else if (snapshot.phase === "reconnecting") {
+      text = strings.status.reconnecting;
+      state = "connecting";
+    } else if (snapshot.phase !== "ready") {
+      text = strings.status.connecting;
+      state = "connecting";
+    } else if (snapshot.replaying) {
+      text = strings.status.replaying;
+      state = "running";
+    } else if (!snapshot.session) {
+      text = strings.status.starting;
+      state = "error";
+    } else {
+      // Before the first state update the foreground state is unknown; show it as idle.
+      state = snapshot.session.foreground === "unknown" ? "idle" : snapshot.session.foreground;
+      text = state === "running"
+        ? strings.status.running
+        : state === "requires_action"
+          ? strings.status.requiresAction
+          : strings.status.idle;
+    }
+    const parts = [text];
+    if (snapshot.agent) parts.push([snapshot.agent.name, snapshot.agent.version].filter(Boolean).join(" "));
+    if (snapshot.authState === "unauthenticated") parts.push(strings.status.unauthenticated);
+    this.statusEl.textContent = parts.join(" · ");
+    this.statusEl.dataset.state = state;
+
+    const active = isForegroundActive(snapshot.session);
+    this.stopButton.toggleClass("is-visible", Boolean(active));
+  }
+
+  private renderBanners(snapshot: ChatSnapshot): void {
+    const messages: {
+      text: string;
+      cls: string;
+      key: string;
+      actions?: { label: string; run: () => void; primary?: boolean }[];
+    }[] = [];
+    if (snapshot.phase === "error" && snapshot.detail) {
+      messages.push({
+        text: snapshot.detail,
+        cls: "is-error",
+        key: "error",
+        actions: snapshot.session ? [{ label: strings.action.reconnect, run: () => void this.controller?.reconnect(), primary: true }] : undefined,
+      });
+    } else if (snapshot.detail) {
+      messages.push({ text: snapshot.detail, cls: "is-warning", key: "detail" });
+      if (snapshot.detail.toLowerCase().includes("authentication required")) {
+        messages.push({ text: strings.notice.authRequired, cls: "is-warning", key: "auth-hint" });
+      }
+    }
+    if (snapshot.inputs.some((input) => input.state === "unconfirmed")) {
+      messages.push({
+        text: strings.reconnect.unconfirmed,
+        cls: "is-warning",
+        key: "unconfirmed",
+        actions: [
+          { label: strings.reconnect.resend, run: () => void this.controller?.retryUnconfirmedPrompts(), primary: true },
+          { label: strings.reconnect.discard, run: () => this.controller?.discardUnconfirmedPrompts() },
+        ],
+      });
+    }
+    const session = snapshot.session;
+    if (snapshot.replaying) {
+      messages.push({ text: strings.status.replaying, cls: "is-muted", key: "replaying" });
+    }
+    if (session?.foreground === "idle" && session.stopReason === "cancelled") {
+      messages.push({ text: strings.status.stopped, cls: "is-muted", key: `stopped-${session.rev}` });
+    }
+    if (session?.foreground === "idle" && session.stopReason === "error" && session.error) {
+      messages.push({ text: session.error.message, cls: "is-error", key: `stop-${session.rev}` });
+    }
+    for (const notice of session?.notices.slice(-2) ?? []) {
+      if (notice.severity === "error" || notice.severity === "warning") {
+        messages.push({
+          text: notice.description ? `${notice.title} — ${notice.description}` : notice.title,
+          cls: notice.severity === "error" ? "is-error" : "is-warning",
+          key: `notice-${notice.seq}`,
+        });
+      }
+    }
+    const signature = messages.map((message) => message.key).join("|");
+    if (signature === this.bannerEl.dataset.signature) return;
+    this.bannerEl.dataset.signature = signature;
+    this.bannerEl.empty();
+    for (const message of messages) {
+      const banner = this.bannerEl.createDiv({ cls: `agent-bridge-banner ${message.cls}` });
+      banner.createSpan({ cls: "agent-bridge-banner-text", text: message.text });
+      for (const action of message.actions ?? []) {
+        const button = banner.createEl("button", { cls: "agent-bridge-button", text: action.label });
+        if (action.primary) button.addClass("mod-cta");
+        button.addEventListener("click", action.run);
+      }
+    }
+  }
+
+  private renderPreviousSessions(snapshot: ChatSnapshot): void {
+    const signature = snapshot.previousSessions.map((session) => session.sessionId).join("|");
+    if (signature === this.previousSignature) return;
+    this.previousSignature = signature;
+    this.previousEl.empty();
+    for (const session of snapshot.previousSessions) {
+      const details = this.previousEl.createEl("details", { cls: "agent-bridge-previous" });
+      details.createEl("summary", { text: `${strings.reconnect.lost}（${session.entities.length} 件）` });
+      const body = details.createDiv({ cls: "agent-bridge-previous-body" });
+      for (const entity of session.entities) {
+        if (entity.kind !== "message" || (entity.type !== "user_message" && entity.type !== "agent_message")) continue;
+        const row = body.createDiv({ cls: entity.type === "user_message" ? "agent-bridge-previous-user" : "agent-bridge-previous-agent" });
+        row.textContent = textOf(entity.content);
+      }
+    }
+  }
+
+  private renderTimeline(snapshot: ChatSnapshot): void {
+    const entities = snapshot.session?.entities ?? [];
+    const keys = new Set(entities.map(entityKey));
+    for (const [key, el] of this.entityEls) {
+      if (!keys.has(key)) {
+        el.remove();
+        this.entityEls.delete(key);
+      }
+    }
+    const toolCallIds = new Set(
+      entities.flatMap((entity) => (entity.kind === "tool_call" ? [entity.id] : [])),
+    );
+    for (const [key, instance] of this.appInstances) {
+      if (!toolCallIds.has(key)) {
+        instance.dispose();
+        this.appInstances.delete(key);
+        this.appRequests.delete(key);
+      }
+    }
+
+    const settled = !snapshot.session || snapshot.session.foreground === "idle";
+    const renderMarkdown = settled && !this.markdownSettled;
+    let previous: HTMLElement | null = null;
+    for (const entity of entities) {
+      const key = entityKey(entity);
+      let el = this.entityEls.get(key);
+      if (!el) {
+        el = this.timelineEl.createDiv();
+        this.entityEls.set(key, el);
+      }
+      // Keep the timeline in first-seen order without moving unchanged elements.
+      if (previous ? el.previousElementSibling !== previous : this.timelineEl.firstElementChild !== el) {
+        if (previous) previous.after(el);
+        else this.timelineEl.prepend(el);
+      }
+      const needsMarkdown = renderMarkdown && entity.kind === "message" && (entity.type === "agent_message" || entity.type === "session_message");
+      if (el.dataset.rev !== String(entity.rev) || needsMarkdown) {
+        this.renderEntity(el, entity, snapshot);
+        el.dataset.rev = String(entity.rev);
+      }
+      previous = el;
+    }
+    this.markdownSettled = settled;
+  }
+
+  private renderEntity(el: HTMLElement, entity: SessionEntity, snapshot: ChatSnapshot): void {
+    this.entityComponents.get(el)?.unload();
+    el.empty();
+    el.className = "agent-bridge-entity";
+
+    if (entity.kind === "tool_call") {
+      // Only the summary card is rebuilt on updates. A mounted App keeps its
+      // frame, because moving or re-creating an iframe would reload the App.
+      this.renderToolCall(el, entity, snapshot);
+      return;
+    }
+
+    if (entity.kind === "unknown") return;
+
+    el.addClass(`agent-bridge-entity-${entity.type.replace(/_/g, "-")}`);
+    const text = textOf(entity.content);
+    if (entity.type === "agent_thought") {
+      const details = el.createEl("details", { cls: "agent-bridge-thought" });
+      details.createEl("summary", { text: strings.thought });
+      details.createDiv({ cls: "agent-bridge-thought-text" }).textContent = text;
+      return;
+    }
+    const body = el.createDiv({ cls: "agent-bridge-message-body" });
+    if (entity.type === "agent_message" && snapshot.session?.foreground === "idle") {
+      // Rendered by Obsidian, which sanitizes the agent's Markdown.
+      const component = new Component();
+      component.load();
+      this.entityComponents.set(el, component);
+      void MarkdownRenderer.render(this.app, text, body, "", component);
+    } else {
+      body.addClass("agent-bridge-plain");
+      body.textContent = text;
+    }
+  }
+
+  private renderToolCall(el: HTMLElement, entity: Extract<SessionEntity, { kind: "tool_call" }>, snapshot: ChatSnapshot): void {
+    el.className = "agent-bridge-entity agent-bridge-entity-tool";
+    const card = el.ownerDocument.createElement("div");
+    card.className = "agent-bridge-tool";
+    card.dataset.status = entity.status ?? "pending";
+    const head = card.createDiv({ cls: "agent-bridge-tool-head" });
+    const icon = head.createSpan({ cls: "agent-bridge-tool-icon" });
+    setIcon(icon, iconForToolStatus(entity.status));
+    head.createSpan({ cls: "agent-bridge-tool-title", text: entity.title?.trim() || strings.tool.fallbackTitle });
+    head.createSpan({
+      cls: "agent-bridge-tool-status",
+      text: strings.tool.status[entity.status as keyof typeof strings.tool.status] ?? entity.status ?? "",
+    });
+    const diffs = entity.content.filter(isDiffBlock);
+    const terminals = entity.content.filter((block) => block.type === "terminal");
+    const output = textOf(entity.content.filter((block) => !isDiffBlock(block) && block.type !== "terminal"));
+    if (output) {
+      const details = card.createEl("details", { cls: "agent-bridge-tool-output" });
+      details.createEl("summary", { text: strings.tool.outputLabel });
+      details.createEl("pre").textContent = output;
+    }
+    for (const terminalBlock of terminals) {
+      const terminal = snapshot.session?.terminals[String(terminalBlock.terminalId)];
+      const details = card.createEl("details", { cls: "agent-bridge-tool-output" });
+      details.open = Boolean(terminal?.output);
+      details.createEl("summary", { text: strings.tool.terminalLabel });
+      const pre = details.createEl("pre");
+      pre.textContent = terminal?.output || (terminal?.command ?? "") || "(出力なし)";
+      if (terminal?.exitStatus) {
+        pre.textContent += `\n${strings.tool.exitStatus}: ${JSON.stringify(terminal.exitStatus)}`;
+      }
+    }
+    for (const diff of diffs) renderDiffBlock(card, diff);
+    const previous = el.firstElementChild;
+    if (previous) previous.replaceWith(card);
+    else el.appendChild(card);
+
+    if (this.appRequests.has(entity.id)) {
+      const instance = this.appInstances.get(entity.id);
+      if (instance) {
+        if (instance.iframe.parentElement !== el) el.appendChild(instance.iframe);
+      } else if (!this.mountingApps.has(entity.id)) {
+        const container = el.createDiv({ cls: "agent-bridge-app-host" });
+        void this.mountApp(entity.id, container);
+      }
+    }
+  }
+
+  /** Decides whether a tool call has an App, and schedules it to be shown with the call. */
+  private async onAgentToolCall(call: AgentToolCall): Promise<void> {
+    const bridge = this.controller?.bridge;
+    if (!bridge) return;
+    const tool = await bridge.tool(call.serverName, call.toolName);
+    const resourceUri = tool ? getToolUiResourceUri(tool as never) : undefined;
+    if (!resourceUri) return;
+
+    let key = call.toolCallId;
+    if (!key) {
+      // Without attribution the App is attached to a tool call recorded by Agent Bridge.
+      key = this.controller?.recordHostToolCall(`${call.serverName}: ${call.toolName}`) ?? "";
+    }
+    this.appRequests.set(key, { serverName: call.serverName, toolName: call.toolName, args: call.args, result: call.result });
+    if (this.controller) this.scheduleRender(this.controller.current);
+  }
+
+  private async mountApp(key: string, container: HTMLElement): Promise<void> {
+    const request = this.appRequests.get(key);
+    const bridge = this.controller?.bridge;
+    if (!request || !bridge) return;
+    this.mountingApps.add(key);
+    try {
+      const tool = await bridge.tool(request.serverName, request.toolName);
+      const resourceUri = tool ? getToolUiResourceUri(tool as never) : undefined;
+      if (!resourceUri) return;
+      const instance = await mountApp(this.contentEl.doc, container, resourceUri, request, this.appHooks(), {
+        name: "agent-bridge",
+        version: this.plugin.manifest.version,
+      });
+      if (!this.controller) {
+        // The view closed while the App was starting.
+        instance.dispose();
+        return;
+      }
+      this.appInstances.set(key, instance);
+      this.plugin.diagnostic.write({ event: "app-mounted", server: request.serverName, tool: request.toolName });
+    } catch (error) {
+      container.empty();
+      container.createDiv({ cls: "agent-bridge-banner is-error" }).textContent = `${strings.apps.failed}: ${String(error)}`;
+    } finally {
+      this.mountingApps.delete(key);
+    }
+  }
+
+  private appHooks(): AppHostHooks {
+    const ask = (request: ConsentRequest): Promise<boolean> =>
+      new Promise((resolve) => new ConsentModal(this.app, request, (approved) => resolve(approved)).open());
+    return {
+      readResource: async (serverName, uri) => uiResourceFromReadResult(await this.controller?.bridge?.readResource(serverName, uri)),
+      callTool: (serverName, toolName, args) => {
+        const bridge = this.controller?.bridge;
+        if (!bridge) throw new Error("The conversation was closed.");
+        return bridge.callToolAsHost(serverName, toolName, args);
+      },
+      requestToolConsent: (info) => {
+        const key = `${info.serverName}\u0000${info.toolName}`;
+        const remembered = this.allowedTools.has(key);
+        this.plugin.diagnostic.write({ event: "tool-consent-request", server: info.serverName, tool: info.toolName, remembered });
+        if (remembered) return Promise.resolve(true);
+        return new Promise((resolve) =>
+          new ConsentModal(
+            this.app,
+            {
+              title: strings.apps.toolConsentTitle,
+              lines: [
+                { label: strings.apps.server, value: info.serverName },
+                { label: strings.apps.tool, value: info.toolName },
+                { label: strings.apps.arguments, value: JSON.stringify(info.args ?? {}, null, 2) },
+              ],
+              approveLabel: strings.apps.approve,
+              declineLabel: strings.apps.decline,
+              rememberLabel: strings.apps.rememberTool,
+            },
+            (approved, remember) => {
+              if (remember) this.allowedTools.add(key);
+              this.plugin.diagnostic.write({ event: "tool-consent-decision", server: info.serverName, tool: info.toolName, approved, remember });
+              resolve(approved);
+            },
+          ).open(),
+        );
+      },
+      requestOpenLink: (url) =>
+        ask({
+          title: strings.apps.linkConsentTitle,
+          lines: [{ label: strings.apps.url, value: url }],
+          approveLabel: strings.apps.approve,
+          declineLabel: strings.apps.decline,
+        }),
+      onMessage: (_serverName, text) => {
+        // Messages from an App go to the composer; the user decides whether to send them.
+        this.inputEl.value = text;
+        this.resizeInput();
+        this.inputEl.focus();
+        new Notice(strings.notice.messageInserted);
+      },
+      onProbe: (probe) => this.plugin.diagnostic.write({ event: "app-probe", ...probe }),
+    };
+  }
+
+  private renderPermission(snapshot: ChatSnapshot): void {
+    const pending = snapshot.permission;
+    this.permissionEl.toggleClass("is-visible", Boolean(pending));
+    if (!pending) {
+      this.permissionEl.empty();
+      this.permissionKey = undefined;
+      return;
+    }
+    if (pending.key === this.permissionKey) return;
+    this.permissionKey = pending.key;
+    this.permissionEl.empty();
+
+    const card = this.permissionEl.createDiv({ cls: "agent-bridge-permission-card" });
+    card.createDiv({ cls: "agent-bridge-permission-heading", text: strings.permission.heading });
+    card.createDiv({ cls: "agent-bridge-permission-title" }).textContent = pending.request.title;
+    if (pending.request.description) {
+      const description = card.createDiv({ cls: "agent-bridge-permission-description" });
+      const component = new Component();
+      component.load();
+      this.entityComponents.set(card, component);
+      void MarkdownRenderer.render(this.app, pending.request.description, description, "", component);
+    }
+    const details = permissionDetails(pending.request.subject);
+    if (details.length > 0) {
+      const list = card.createDiv({ cls: "agent-bridge-permission-details" });
+      for (const detail of details) {
+        const row = list.createDiv({ cls: "agent-bridge-permission-row" });
+        row.createSpan({ cls: "agent-bridge-permission-label", text: detail.label });
+        row.createEl("code", { cls: "agent-bridge-permission-value", text: detail.value });
+      }
+    }
+    const actions = card.createDiv({ cls: "agent-bridge-permission-actions" });
+    actions.createEl("button", { cls: "agent-bridge-button", text: strings.permission.cancel }).addEventListener("click", () => this.controller?.answerPermission(null));
+    // Agent-authored option names are shown as given; allow options get the primary style.
+    for (const option of [...pending.request.options].reverse()) {
+      const button = actions.createEl("button", { cls: "agent-bridge-button", text: option.name });
+      if (option.kind.startsWith("allow")) button.addClass("mod-cta");
+      button.addEventListener("click", () => this.controller?.answerPermission(option.optionId));
+    }
+  }
+
+  private renderInputs(snapshot: ChatSnapshot): void {
+    const active = isForegroundActive(snapshot.session);
+    const visible = snapshot.inputs.filter((input) => input.state !== "accepted" || active);
+    const signature = visible.map((input) => `${input.localId}:${input.state}:${input.via}:${input.steerOutcome ?? ""}:${input.error ?? ""}`).join("|");
+    if (signature === this.inputsSignature) return;
+    this.inputsSignature = signature;
+    this.inputsEl.empty();
+    for (const input of visible) {
+      const chip = this.inputsEl.createDiv({ cls: "agent-bridge-chip", attr: { "data-state": input.state } });
+      chip.createSpan({ cls: "agent-bridge-chip-label", text: input.label });
+      chip.createSpan({ cls: "agent-bridge-chip-state", text: inputStateLabel(input) });
+      if (input.error) setTooltip(chip, input.error);
+      else if (input.state === "accepted" && input.via !== "steer" && active) {
+        setTooltip(chip, "受付済みです。実行中の処理に反映されたかは、以降の出力でご確認ください。");
+      }
+      if (input.state === "queued") {
+        const remove = chip.createEl("button", { cls: "agent-bridge-chip-remove", attr: { "aria-label": strings.input.removeQueued } });
+        setIcon(remove, "x");
+        remove.addEventListener("click", () => this.controller?.removeQueued(input.localId));
+      }
+    }
+  }
+
+  private renderComposer(snapshot: ChatSnapshot): void {
+    const active = isForegroundActive(snapshot.session);
+    this.sendButton.toggleClass("is-visible", !active);
+    this.queueButton.toggleClass("is-visible", active);
+    const ready = snapshot.phase === "ready" && Boolean(snapshot.session);
+    this.sendButton.disabled = !ready;
+    this.queueButton.disabled = !ready;
+    this.inputEl.disabled = !ready && snapshot.phase !== "connecting";
+  }
+
+  private renderAttachments(): void {
+    this.attachmentEl.empty();
+    for (const attachment of this.attachments) {
+      const chip = this.attachmentEl.createDiv({ cls: "agent-bridge-chip is-attachment" });
+      chip.createSpan({ cls: "agent-bridge-chip-label", text: attachment.label });
+      const remove = chip.createEl("button", { cls: "agent-bridge-chip-remove", attr: { "aria-label": strings.input.removeAttachment } });
+      setIcon(remove, "x");
+      remove.addEventListener("click", () => {
+        this.attachments = this.attachments.filter((candidate) => candidate.id !== attachment.id);
+        this.renderAttachments();
+      });
+    }
+  }
+
+  private async send(queue: boolean): Promise<void> {
+    const controller = this.controller;
+    if (!controller) return;
+    const text = this.inputEl.value;
+    const attachments = this.attachments.map((attachment) => attachment.block);
+    if (!text.trim() && attachments.length === 0) return;
+    this.inputEl.value = "";
+    this.resizeInput();
+    this.attachments = [];
+    this.renderAttachments();
+    this.stickToBottom = true;
+    await controller.send(text, attachments, { queue });
+  }
+
+  private async attachActiveNote(): Promise<void> {
+    if (!this.controller?.current.embeddedContext) {
+      new Notice(strings.input.attachmentsUnsupported);
+      return;
+    }
+    const file = this.app.workspace.getActiveFile();
+    if (!file) {
+      new Notice(strings.input.noActiveNote);
+      return;
+    }
+    const text = await this.app.vault.cachedRead(file);
+    this.addAttachment(file.basename, file.path, text);
+  }
+
+  private async attachSelection(): Promise<void> {
+    if (!this.controller?.current.embeddedContext) {
+      new Notice(strings.input.attachmentsUnsupported);
+      return;
+    }
+    const editor = this.app.workspace.activeEditor?.editor;
+    const selection = editor?.getSelection();
+    if (!editor || !selection) {
+      new Notice(strings.input.noSelection);
+      return;
+    }
+    const file = this.app.workspace.activeEditor?.file;
+    const from = editor.offsetToPos(editor.posToOffset(editor.getCursor("from")));
+    const label = file ? `${file.basename}:${from.line + 1}` : strings.input.attachment;
+    this.addAttachment(label, file?.path ?? "selection.md", selection);
+  }
+
+  private addAttachment(label: string, path: string, text: string): void {
+    this.attachments.push({
+      id: String(this.attachments.length + 1),
+      label,
+      block: { type: "resource", resource: { uri: `obsidian://note/${encodeURI(path)}`, mimeType: "text/markdown", text } },
+    });
+    this.renderAttachments();
+  }
+
+  private onKeydown(event: KeyboardEvent): void {
+    if (event.key !== "Enter" || event.shiftKey) return;
+    // Leave composition (for example Japanese IME) alone.
+    if (event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    const command = Platform.isMacOS ? event.metaKey : event.ctrlKey;
+    void this.send(command);
+  }
+
+  private resizeInput(): void {
+    this.inputEl.style.removeProperty("height");
+    this.inputEl.style.height = `${this.inputEl.scrollHeight}px`;
+  }
+}
+

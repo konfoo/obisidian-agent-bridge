@@ -1,0 +1,193 @@
+import {
+  type ContentBlock,
+  type MessageEntity,
+  type SessionEntity,
+  type SessionState,
+  type SessionUpdate,
+  type ToolCallEntity,
+  toArray,
+} from "./state";
+
+/**
+ * Applies one `session/update` payload to the session state.
+ *
+ * Rules implemented (ACP v2 prompt lifecycle):
+ * - Entities are keyed by type + id. A chunk for an unknown id creates the entity.
+ * - Message chunks append; a full message update replaces the content when `content`
+ *   is given, and leaves it unchanged when omitted or `null`.
+ * - The first update for an id fixes its timeline position; later updates patch in place.
+ * - `plan_removed` for an unknown plan is ignored (handled as unknown variant: dropped).
+ */
+export function applySessionUpdate(state: SessionState, update: SessionUpdate): SessionState {
+  const kind = update.sessionUpdate;
+  switch (kind) {
+    case "user_message_chunk":
+    case "agent_message_chunk":
+    case "agent_thought_chunk":
+    case "session_message_chunk":
+      return patchMessage(state, kind.replace(/_chunk$/, ""), String(update.messageId), (m) => ({
+        ...m,
+        content: [...m.content, ...toArray<ContentBlock>(update.content as ContentBlock)],
+        rev: m.rev + 1,
+      }));
+
+    case "user_message":
+    case "agent_message":
+    case "agent_thought":
+    case "session_message": {
+      const content = update.content as ContentBlock[] | ContentBlock | null | undefined;
+      return patchMessage(state, kind, String(update.messageId), (m) =>
+        content === undefined || content === null
+          ? { ...m, rev: m.rev + 1 }
+          : { ...m, content: toArray(content), rev: m.rev + 1 },
+      );
+    }
+
+    case "tool_call_update": {
+      const id = String(update.toolCallId);
+      const raw = update as Record<string, unknown>;
+      return patchToolCall(state, id, (t) => {
+        const merged: Record<string, unknown> = { ...t.raw };
+        for (const [key, value] of Object.entries(raw)) {
+          // Patch semantics: omitted leaves the stored value, null clears it.
+          if (value !== undefined) merged[key] = value === null ? undefined : value;
+        }
+        const next: ToolCallEntity = { ...t, raw: merged, rev: t.rev + 1 };
+        if ("status" in update) next.status = update.status === null || update.status === undefined ? undefined : String(update.status);
+        if ("title" in update) next.title = typeof update.title === "string" ? update.title : undefined;
+        if ("kind" in update) next.toolKind = typeof update.kind === "string" ? update.kind : undefined;
+        if (update.content !== undefined && update.content !== null) next.content = toArray<ContentBlock>(update.content as ContentBlock[]);
+        return next;
+      });
+    }
+
+    case "tool_call_content_chunk":
+      return patchToolCall(state, String(update.toolCallId), (t) => ({
+        ...t,
+        content: [...t.content, ...toArray<ContentBlock>(update.content as ContentBlock)],
+        rev: t.rev + 1,
+      }));
+
+    case "state_update": {
+      const next: SessionState = { ...state, rev: state.rev + 1 };
+      if (typeof update.state === "string") {
+        next.foreground = update.state as SessionState["foreground"];
+        if (update.state !== "idle") {
+          delete next.stopReason;
+          delete next.error;
+        }
+      }
+      if (update.background !== undefined && update.background !== null) next.background = update.background as SessionState["background"];
+      if (next.foreground === "idle") {
+        if (typeof update.stopReason === "string") next.stopReason = update.stopReason;
+        else delete next.stopReason;
+        const error = update.error as { code?: number; message?: string } | undefined | null;
+        if (error && typeof error.message === "string") next.error = { code: error.code, message: error.message };
+        else delete next.error;
+      }
+      return next;
+    }
+
+    case "notice": {
+      if (typeof update.title !== "string") return state;
+      const notice = {
+        seq: state.rev + 1,
+        severity: typeof update.severity === "string" ? update.severity : "info",
+        title: update.title,
+        description: typeof update.description === "string" ? update.description : undefined,
+      };
+      return { ...state, notices: [...state.notices, notice], rev: state.rev + 1 };
+    }
+
+    case "session_info_update":
+      if (typeof update.title !== "string" || update.title === state.title) return state;
+      return { ...state, title: update.title, rev: state.rev + 1 };
+
+    case "usage_update": {
+      const used = typeof update.used === "number" ? update.used : state.usage?.used;
+      const size = typeof update.size === "number" ? update.size : state.usage?.size;
+      const tokens = update.tokenCount ?? update.token_count ?? state.usage?.tokens;
+      return { ...state, usage: { used, size, tokens }, rev: state.rev + 1 };
+    }
+
+    case "terminal_update": {
+      const id = String(update.terminalId);
+      const current = state.terminals[id];
+      const terminal = {
+        id,
+        command: typeof update.command === "string" ? update.command : current?.command,
+        cwd: typeof update.cwd === "string" ? update.cwd : current?.cwd,
+        output: current?.output ?? "",
+        exitStatus: "exitStatus" in update ? update.exitStatus : current?.exitStatus,
+        rev: (current?.rev ?? 0) + 1,
+      };
+      return { ...state, terminals: { ...state.terminals, [id]: terminal }, rev: state.rev + 1 };
+    }
+
+    case "terminal_output_chunk": {
+      const id = String(update.terminalId);
+      const current = state.terminals[id] ?? { id, output: "", rev: 0 };
+      const data = typeof update.data === "string" ? update.data : "";
+      return {
+        ...state,
+        terminals: { ...state.terminals, [id]: { ...current, output: current.output + data, rev: current.rev + 1 } },
+        rev: state.rev + 1,
+      };
+    }
+
+    case "plan_removed":
+      // No plan panel in this prototype; nothing to remove.
+      return state;
+
+    default:
+      // Unknown or not-yet-rendered variants are preserved raw, once per entity id.
+      return appendUnknown(state, kind, update);
+  }
+}
+
+function bump(state: SessionState, entities: SessionEntity[]): SessionState {
+  return { ...state, entities, rev: state.rev + 1 };
+}
+
+function patchMessage(state: SessionState, type: string, id: string, patch: (m: MessageEntity) => MessageEntity): SessionState {
+  const index = state.entities.findIndex((e) => e.kind === "message" && e.type === type && e.id === id);
+  if (index < 0) {
+    const created: MessageEntity = patch({ kind: "message", type, id, content: [], rev: 0 });
+    return bump(state, [...state.entities, created]);
+  }
+  const entities = state.entities.slice();
+  const current = entities[index] as MessageEntity;
+  entities[index] = patch(current);
+  return bump(state, entities);
+}
+
+function patchToolCall(state: SessionState, id: string, patch: (t: ToolCallEntity) => ToolCallEntity): SessionState {
+  const index = state.entities.findIndex((e) => e.kind === "tool_call" && e.id === id);
+  if (index < 0) {
+    const created = patch({ kind: "tool_call", id, content: [], raw: {}, rev: 0 });
+    return bump(state, [...state.entities, created]);
+  }
+  const entities = state.entities.slice();
+  entities[index] = patch(entities[index] as ToolCallEntity);
+  return bump(state, entities);
+}
+
+function appendUnknown(state: SessionState, kind: string, update: SessionUpdate): SessionState {
+  const raw = update as unknown;
+  // Entities that arrive repeatedly for the same id (plans, compactions) are patched by
+  // replacing the stored payload instead of appending duplicates.
+  const id = (update as { planId?: string; compactionId?: string; messageId?: string }).planId
+    ?? (update as { compactionId?: string }).compactionId
+    ?? (update as { messageId?: string }).messageId;
+  if (id !== undefined) {
+    const key = `${kind}:${String(id)}`;
+    const index = state.entities.findIndex((e) => e.kind === "unknown" && (e.raw as { _key?: string })?._key === key);
+    const payload = { _key: key, ...(raw as object) };
+    if (index < 0) return bump(state, [...state.entities, { kind: "unknown", sessionUpdate: kind, raw: payload, rev: 0 }]);
+    const entities = state.entities.slice();
+    const current = entities[index] as { rev: number };
+    entities[index] = { kind: "unknown", sessionUpdate: kind, raw: payload, rev: current.rev + 1 };
+    return bump(state, entities);
+  }
+  return bump(state, [...state.entities, { kind: "unknown", sessionUpdate: kind, raw, rev: 0 }]);
+}
