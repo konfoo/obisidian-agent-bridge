@@ -128,6 +128,7 @@ export const strings = {
   notice: {
     authRequired: "エージェントのログインが必要です。ターミナルで `codex login` を実行するか、設定を確認してください。",
     demoUnavailable: "設定でデモアプリを有効にしてから、新しい会話を開始してください。",
+    mcpBridgeDisabled: "「Codex の MCP サーバーを優先する」が有効なため、MCP Apps は利用できません。",
     messageInserted: "アプリからのメッセージを入力欄に入れました。内容を確認して送信してください。",
   },
   history: {

@@ -224,6 +224,10 @@ export class AgentBridgeChatView extends ItemView {
 
   /** Shows the bundled demo App in this conversation. Returns false when the demo server is off. */
   showDemoApp(): boolean {
+    if (this.plugin.settings.nativeMcpOnly) {
+      new Notice(strings.notice.mcpBridgeDisabled);
+      return false;
+    }
     const controller = this.controller;
     if (!controller?.bridge?.serverNames().includes(DEMO_SERVER_NAME)) {
       new Notice(strings.notice.demoUnavailable);

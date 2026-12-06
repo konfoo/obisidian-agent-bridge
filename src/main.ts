@@ -181,11 +181,13 @@ export default class AgentBridgePlugin extends Plugin {
         ? () => createDemoServer(clientInfo, { onReport: (report) => this.diagnostic.write({ event: "demo-report", report }) })
         : undefined,
     });
-    if (this.settings.demoServer) bridge.addUpstream({ type: "demo" });
-    try {
-      for (const config of parseServerConfigs(this.settings.mcpServers)) bridge.addUpstream(config);
-    } catch (error) {
-      new Notice(`Agent Bridge: ${error instanceof Error ? error.message : String(error)}`);
+    if (!this.settings.nativeMcpOnly) {
+      if (this.settings.demoServer) bridge.addUpstream({ type: "demo" });
+      try {
+        for (const config of parseServerConfigs(this.settings.mcpServers)) bridge.addUpstream(config);
+      } catch (error) {
+        new Notice(`Agent Bridge: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
     return bridge;
   }
