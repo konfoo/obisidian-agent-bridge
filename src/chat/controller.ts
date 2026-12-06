@@ -187,6 +187,9 @@ export class ChatController {
   };
   private reconnecting = false;
   private replayCompleted = false;
+  private openingSession = false;
+  /** Updates that arrived before `session/new` returned the new session id. */
+  private pendingSessionUpdates: { sessionId: string; update: SessionUpdate }[] = [];
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private reconnectAttempt = 0;
   private readonly autoReconnect: AutoReconnectOptions;
@@ -352,6 +355,7 @@ export class ChatController {
     const agent = this.agent;
     const session = this.snapshot.session;
     if (!agent || !session || this.snapshot.phase !== "ready") return { ok: false, error: "セッションがありません。" };
+    if (this.snapshot.replaying) return { ok: false, error: "履歴を復元しています。" };
     if (this.snapshot.configPending) return { ok: false, error: "設定を変更しています。" };
 
     const option = session.configOptions.find((candidate) => candidate.configId === configId);
@@ -654,6 +658,8 @@ export class ChatController {
     const agent = this.agent;
     if (!agent) return;
     this.subagents.clear();
+    this.openingSession = true;
+    this.pendingSessionUpdates = [];
     try {
       const { sessionId, commands, configOptions } = await agent.newSession({ cwd: this.options.cwd, configOptions: this.options.configOptions });
       this.patch({
@@ -661,10 +667,63 @@ export class ChatController {
         subagents: [],
         configPending: undefined,
       });
+      this.openingSession = false;
+      this.flushPendingSessionUpdates();
+      await this.applyConfiguredConfigOptions(sessionId);
       this.options.onSessionChanged?.(sessionId, this.options.cwd);
     } catch (error) {
+      this.openingSession = false;
+      this.pendingSessionUpdates = [];
       // For example -32000 when the agent needs the user to sign in.
       this.patch({ detail: describeError(error) });
+    }
+  }
+
+  private flushPendingSessionUpdates(): void {
+    const pending = this.pendingSessionUpdates;
+    this.pendingSessionUpdates = [];
+    for (const { sessionId, update } of pending) this.applyUpdate(sessionId, update);
+  }
+
+  /**
+   * Applies the configured new-session defaults that the agent did not apply
+   * during setup. This also supports boolean values, which the settings text
+   * cannot send as initial `configOptions` because their type is unknown until
+   * the session exists.
+   */
+  private async applyConfiguredConfigOptions(sessionId: string): Promise<void> {
+    const agent = this.agent;
+    const configured = this.options.configOptions;
+    if (!agent || !configured) return;
+    for (const [configId, rawValue] of Object.entries(configured)) {
+      const session = this.snapshot.session;
+      if (!agent || session?.sessionId !== sessionId) return;
+      const option = session.configOptions.find((candidate) => candidate.configId === configId);
+      if (!option) continue;
+
+      let type: "id" | "boolean";
+      let value: string | boolean;
+      if (option.type === "boolean") {
+        if (rawValue !== "true" && rawValue !== "false") continue;
+        type = "boolean";
+        value = rawValue === "true";
+      } else if (option.type === "select") {
+        type = "id";
+        value = rawValue;
+      } else {
+        continue;
+      }
+      if (option.currentValue === value) continue;
+
+      try {
+        const configOptions = await agent.setConfigOption({ sessionId, configId, type, value });
+        const current = this.snapshot.session;
+        if (current?.sessionId === sessionId) {
+          this.patch({ session: applySessionUpdate(current, { sessionUpdate: "config_option_update", configOptions }) });
+        }
+      } catch {
+        // Unknown ids and invalid values leave the agent's default in place.
+      }
     }
   }
 
@@ -708,6 +767,12 @@ export class ChatController {
 
   private applyUpdate(sessionId: string, update: SessionUpdate): void {
     const parent = this.snapshot.session;
+    // ACP allows session updates before the setup response. Until the new
+    // session id is known, hold them instead of mistaking them for subagents.
+    if (!parent && this.openingSession) {
+      this.pendingSessionUpdates.push({ sessionId, update });
+      return;
+    }
 
     // A parent announces its children with subagent_update on its own session.
     if (parent && sessionId === parent.sessionId && update.sessionUpdate === "subagent_update") {

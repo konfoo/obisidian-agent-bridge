@@ -98,6 +98,7 @@ export const strings = {
   config: {
     heading: "セッション設定",
     failed: "設定を変更できませんでした",
+    pending: "設定を変更しています。完了してから送信してください。",
   },
   skills: {
     menu: "スキル",

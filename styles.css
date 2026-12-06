@@ -418,13 +418,30 @@
   max-width: 220px;
   padding: 0 var(--size-4-3) 0 0;
   border: none;
-  background: transparent;
+  background-color: transparent;
   box-shadow: none;
   font-size: var(--font-ui-smaller);
 }
 
+.agent-bridge-config-select:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 1px;
+}
+
 .agent-bridge-config-item input[type="checkbox"] {
   margin: 0;
+}
+
+.agent-bridge-config-description {
+  display: none;
+  padding-top: var(--size-2-1);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  white-space: pre-wrap;
+}
+
+.agent-bridge-config-description.is-visible {
+  display: block;
 }
 
 .agent-bridge-banner.is-muted {

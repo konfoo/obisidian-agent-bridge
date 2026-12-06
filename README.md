@@ -45,14 +45,15 @@ obsidian dev:errors vault=obsidian-codex-dev
 - **Agent command**: ACP v2 を stdio で話す実行ファイル。Codex の場合は `codex-acp`（`@agentclientprotocol/codex-acp`）。
 - **Vault を作業ディレクトリにする**: 既定はオフ。オフの間、エージェントは Vault の外のフォルダー（既定 `~/Documents/agent-bridge`）で作業し、ノートは参照した分だけ渡ります。
 - **診断ログ**: 接続のやり取りをプラグインのフォルダーに記録します。会話の内容も含まれるため、既定ではオフです。
-- **セッションのオプション** (Advanced): 新しい会話の初期値です。`configId=value` を1行に1つ書きます。エージェントが初期値に対応している場合だけ送信されます。
+- **セッションのオプション** (Advanced): 新しい会話の初期値です。`configId=value` を1行に1つ書きます。エージェントが対応していれば、セッション開始時または開始後に適用されます。
 
 ## セッション設定
 
 ACP v2 の `configOptions` を入力欄の下に表示します。モード、モデル、推論の強さ、fast mode など、エージェントが公開した設定をそのまま切り替えられます。
 
 - `plan` や `build` は ACP の固定値ではありません。Codex の Plan は `collaboration_mode` として返されます。
-- 設定はセッションごとです。新しい会話には引き継ぎません。
+- 選択中の値の説明をセレクターの下に表示します。Mode の「Full access」のような影響の大きい設定は、説明を確認してから選択してください。
+- 設定はセッションごとです。UI で変更した値は新しい会話に引き継ぎません。新しい会話の初期値は、Advanced の「セッションのオプション」で明示的に指定できます。
 - 実行中の変更は `session/set_config_option` を使います。エージェントが自分で切り替えた場合は `config_option_update` で反映されます。
 - モデルを変えると、利用できる推論レベルなども変わるため、応答の完全な `configOptions` で一覧を置き換えます。
 

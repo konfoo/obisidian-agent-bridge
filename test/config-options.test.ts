@@ -81,15 +81,73 @@ describe("session config options over a real stdio connection", () => {
     }
   });
 
+  it("replaces dependent options when the model changes", async () => {
+    const { controller } = createHarness();
+    try {
+      await controller.start();
+      const result = await controller.setConfigOption("model", "model-2");
+      expect(result.ok).toBe(true);
+      const reasoning = option(controller.current, "reasoning_effort");
+      expect(reasoning?.currentValue).toBe("high");
+      expect(
+        reasoning?.options.flatMap((choice) => ("groupId" in choice ? choice.options : [choice])).map((choice) => choice.value),
+      ).toEqual(["low", "high"]);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("restores config options on resume and keeps them session-scoped", async () => {
+    const { controller } = createHarness();
+    try {
+      await controller.start();
+      await controller.setConfigOption("collaboration_mode", "plan");
+      await controller.newSession();
+      expect(option(controller.current, "collaboration_mode")?.currentValue).toBe("default");
+
+      const restored = await controller.restoreSession("s1");
+      expect(restored).toBe(true);
+      expect(option(controller.current, "collaboration_mode")?.currentValue).toBe("plan");
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("holds config updates that arrive before session/new resolves", async () => {
+    const { controller } = createHarness({}, ["--early-config"]);
+    try {
+      await controller.start();
+      expect(option(controller.current, "model")?.currentValue).toBe("model-1");
+      expect(controller.current.subagents).toHaveLength(0);
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it("does not send initial values when the agent does not advertise session.options", async () => {
     const { controller, sent } = createHarness({ configOptions: { model: "model-2" } }, ["--no-options"]);
     try {
       await controller.start();
-      expect(option(controller.current, "model")?.currentValue).toBe("model-1");
       const request = sent.find((message) => (message as { method?: string }).method === "session/new") as
         | { params?: { configOptions?: unknown } }
         | undefined;
       expect(request?.params?.configOptions).toBeUndefined();
+      // The controller applies the configured default after setup instead.
+      expect(option(controller.current, "model")?.currentValue).toBe("model-2");
+      expect(
+        sent.some((message) => (message as { method?: string; params?: { configId?: string } }).method === "session/set_config_option"
+          && (message as { params?: { configId?: string } }).params?.configId === "model"),
+      ).toBe(true);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("applies boolean defaults after session setup", async () => {
+    const { controller } = createHarness({ configOptions: { "fast-mode": "true" } }, ["--no-options"]);
+    try {
+      await controller.start();
+      expect(option(controller.current, "fast-mode")?.currentValue).toBe(true);
     } finally {
       controller.dispose();
     }

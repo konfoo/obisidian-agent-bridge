@@ -227,7 +227,7 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
           },
           {
             name: "セッションのオプション",
-            desc: "新しい会話の初期値です。1行に1つの configId=value を書きます。エージェントが初期値に対応している場合だけ送信されます。実行中は入力欄の下のセレクターで変更できます。",
+            desc: "新しい会話の初期値です。1行に1つの configId=value を書きます。エージェントが対応していれば、セッション開始時または開始後に適用されます。実行中は入力欄の下のセレクターで変更できます。",
             control: { type: "textarea", key: "sessionOptions", rows: 4 },
           },
         ],

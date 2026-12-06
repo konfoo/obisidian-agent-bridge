@@ -10,6 +10,7 @@ import * as acp from "@agentclientprotocol/sdk/experimental/v2/unstable";
 const args = new Set(process.argv.slice(2));
 const supportsSteering = !args.has("--no-steering");
 const supportsOptions = !args.has("--no-options");
+const earlyConfigUpdate = args.has("--early-config");
 const forgetSessions = args.has("--no-session") || args.has("--forget");
 const statePath = process.env.FAKE_AGENT_STATE;
 const log = args.has("--log") ? (line) => process.stderr.write(`${line}\n`) : () => {};
@@ -89,11 +90,9 @@ const configOptionsFor = (sessionId) => {
       category: "thought_level",
       type: "select",
       currentValue: values.reasoning_effort,
-      options: [
-        { value: "low", name: "Low" },
-        { value: "medium", name: "Medium" },
-        { value: "high", name: "High" },
-      ],
+      options: values.model === "model-2"
+        ? [{ value: "low", name: "Low" }, { value: "high", name: "High" }]
+        : [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }, { value: "high", name: "High" }],
     },
     {
       configId: "fast-mode",
@@ -157,6 +156,12 @@ app.onRequest(acp.methods.agent.session.new, async (ctx) => {
   state.configs[sessionId] = defaultConfigValues();
   applyInitialConfigOptions(sessionId, ctx.params.configOptions);
   save();
+  if (earlyConfigUpdate) {
+    await ctx.client.notify(acp.methods.client.session.update, {
+      sessionId,
+      update: { sessionUpdate: "config_option_update", configOptions: configOptionsFor(sessionId) },
+    });
+  }
   return { sessionId, configOptions: configOptionsFor(sessionId), availableCommands: commands };
 });
 
@@ -252,6 +257,9 @@ app.onRequest(acp.methods.agent.session.setConfigOption, (ctx) => {
     throw new acp.RequestError(-32602, "Unknown config option value", { configId });
   }
   values[configId] = value;
+  if (configId === "model" && value === "model-2" && values.reasoning_effort === "medium") {
+    values.reasoning_effort = "high";
+  }
   save();
   return { configOptions: configOptionsFor(sessionId) };
 });

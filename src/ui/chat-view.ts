@@ -164,7 +164,9 @@ export class AgentBridgeChatView extends ItemView {
   private attachmentEl!: HTMLElement;
   private skillEl!: HTMLElement;
   private configEl!: HTMLElement;
+  private configDescriptionEl!: HTMLElement;
   private configSignature = "";
+  private configDescriptionId?: string;
   private imageInputEl!: HTMLInputElement;
   private commandMenuEl!: HTMLElement;
   private inputEl!: HTMLTextAreaElement;
@@ -354,6 +356,7 @@ export class AgentBridgeChatView extends ItemView {
       cls: "agent-bridge-config",
       attr: { role: "group", "aria-label": strings.config.heading },
     });
+    this.configDescriptionEl = composer.createDiv({ cls: "agent-bridge-config-description" });
 
     this.registerDomEvent(this.inputEl, "keydown", (event) => this.onKeydown(event));
     this.registerDomEvent(this.inputEl, "input", () => this.onInput());
@@ -401,6 +404,8 @@ export class AgentBridgeChatView extends ItemView {
       this.images = [];
       this.skillTrigger = undefined;
       this.configSignature = "";
+      this.configDescriptionId = undefined;
+      this.clearConfigDescription();
       this.hideCommandMenu();
       this.renderSkills();
       this.renderImages();
@@ -941,8 +946,9 @@ export class AgentBridgeChatView extends ItemView {
     this.sendButton.toggleClass("is-visible", !active);
     this.queueButton.toggleClass("is-visible", active);
     const ready = snapshot.phase === "ready" && Boolean(snapshot.session);
-    this.sendButton.disabled = !ready;
-    this.queueButton.disabled = !ready;
+    const configBusy = snapshot.configPending !== undefined;
+    this.sendButton.disabled = !ready || configBusy;
+    this.queueButton.disabled = !ready || configBusy;
     this.inputEl.disabled = !ready && snapshot.phase !== "connecting";
   }
 
@@ -951,21 +957,32 @@ export class AgentBridgeChatView extends ItemView {
     const options = (session?.configOptions ?? []).filter(
       (option) => option.type === "boolean" || (option.type === "select" && option.options.length > 0),
     );
-    const signature = [
-      session?.sessionId ?? "",
-      snapshot.phase,
-      snapshot.configPending ?? "",
-      options
-        .map((option) => `${option.configId}:${option.type}:${String(option.currentValue)}:${option.options.length}`)
-        .join(","),
-    ].join("|");
+    const signature = JSON.stringify({
+      sessionId: session?.sessionId ?? "",
+      phase: snapshot.phase,
+      replaying: snapshot.replaying,
+      pending: snapshot.configPending ?? "",
+      options: options.map((option) => ({
+        configId: option.configId,
+        name: option.name,
+        description: option.description,
+        category: option.category,
+        type: option.type,
+        currentValue: option.currentValue,
+        options: option.options,
+      })),
+    });
     if (signature === this.configSignature) return;
     this.configSignature = signature;
     this.configEl.empty();
     this.configEl.toggleClass("is-visible", options.length > 0);
-    if (options.length === 0) return;
+    if (options.length === 0) {
+      this.configDescriptionId = undefined;
+      this.clearConfigDescription();
+      return;
+    }
 
-    const disabled = snapshot.phase !== "ready" || snapshot.configPending !== undefined;
+    const disabled = snapshot.phase !== "ready" || snapshot.replaying || snapshot.configPending !== undefined;
     for (const option of options) {
       const pending = snapshot.configPending === option.configId;
       if (option.type === "boolean") {
@@ -976,17 +993,23 @@ export class AgentBridgeChatView extends ItemView {
         input.checked = option.currentValue === true;
         input.disabled = disabled;
         item.createSpan({ cls: "agent-bridge-config-label", text: option.name });
-        input.addEventListener("change", () => void this.changeConfigOption(option, input.checked));
+        input.addEventListener("focus", () => this.showConfigDescription(option));
+        input.addEventListener("change", () => {
+          this.showConfigDescription(option);
+          void this.changeConfigOption(option, input.checked);
+        });
         continue;
       }
 
+      const selected = this.findConfigChoice(option, String(option.currentValue));
+      const description = [option.description, selected?.description].filter(Boolean).join("\n\n");
       const item = this.configEl.createDiv({ cls: "agent-bridge-config-item" });
       item.toggleClass("is-pending", pending);
       if (option.category) item.dataset.category = option.category;
-      if (option.description) setTooltip(item, option.description);
+      if (description) setTooltip(item, description);
       item.createSpan({ cls: "agent-bridge-config-label", text: option.name });
       const select = item.createEl("select", {
-        cls: "agent-bridge-config-select",
+        cls: "dropdown agent-bridge-config-select",
         attr: { "aria-label": option.name },
       });
       select.disabled = disabled;
@@ -996,6 +1019,7 @@ export class AgentBridgeChatView extends ItemView {
           const group = select.createEl("optgroup", { attr: { label: choice.name } });
           for (const value of choice.options) {
             const rendered = group.createEl("option", { value: value.value, text: value.name });
+            if (value.description) rendered.title = value.description;
             if (value.value === option.currentValue) {
               rendered.selected = true;
               found = true;
@@ -1004,6 +1028,7 @@ export class AgentBridgeChatView extends ItemView {
           continue;
         }
         const rendered = select.createEl("option", { value: choice.value, text: choice.name });
+        if (choice.description) rendered.title = choice.description;
         if (choice.value === option.currentValue) {
           rendered.selected = true;
           found = true;
@@ -1012,8 +1037,46 @@ export class AgentBridgeChatView extends ItemView {
       if (!found && typeof option.currentValue === "string") {
         select.createEl("option", { value: option.currentValue, text: option.currentValue }).selected = true;
       }
-      select.addEventListener("change", () => void this.changeConfigOption(option, select.value));
+      select.addEventListener("focus", () => this.showConfigDescription(option, select.value));
+      select.addEventListener("change", () => {
+        this.showConfigDescription(option, select.value);
+        void this.changeConfigOption(option, select.value);
+      });
     }
+
+    const described = this.configDescriptionId
+      ? options.find((option) => option.configId === this.configDescriptionId)
+      : options.find((option) => option.category === "mode");
+    if (described) this.showConfigDescription(described);
+    else {
+      this.configDescriptionId = undefined;
+      this.clearConfigDescription();
+    }
+  }
+
+  private findConfigChoice(option: SessionConfigOption, value: string) {
+    for (const choice of option.options) {
+      if ("groupId" in choice) {
+        const match = choice.options.find((candidate) => candidate.value === value);
+        if (match) return match;
+      } else if (choice.value === value) {
+        return choice;
+      }
+    }
+    return undefined;
+  }
+
+  private showConfigDescription(option: SessionConfigOption, value: string | boolean = option.currentValue): void {
+    this.configDescriptionId = option.configId;
+    const selected = option.type === "select" ? this.findConfigChoice(option, String(value)) : undefined;
+    const text = selected?.description ?? option.description ?? "";
+    this.configDescriptionEl.textContent = text ? `${option.name}: ${text}` : "";
+    this.configDescriptionEl.toggleClass("is-visible", Boolean(text));
+  }
+
+  private clearConfigDescription(): void {
+    this.configDescriptionEl.empty();
+    this.configDescriptionEl.toggleClass("is-visible", false);
   }
 
   private async changeConfigOption(option: SessionConfigOption, value: string | boolean): Promise<void> {
@@ -1203,6 +1266,11 @@ export class AgentBridgeChatView extends ItemView {
   private async send(queue: boolean): Promise<void> {
     const controller = this.controller;
     if (!controller) return;
+    if (controller.current.replaying) return;
+    if (controller.current.configPending) {
+      new Notice(strings.config.pending);
+      return;
+    }
     const text = this.inputEl.value;
     const hadText = text.trim().length > 0;
     const skills = this.selectedSkills;
