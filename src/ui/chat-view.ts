@@ -46,6 +46,13 @@ function permissionDetails(subject: unknown): { label: string; value: string }[]
     .map(([label, value]) => ({ label, value }));
 }
 
+function subagentStatusLabel(subagent: { foreground: string; stopReason?: string }): string {
+  if (subagent.foreground === "running") return strings.subagents.running;
+  if (subagent.foreground === "requires_action") return strings.subagents.requiresAction;
+  if (subagent.foreground === "idle") return subagent.stopReason === "error" ? strings.subagents.error : strings.subagents.finished;
+  return strings.subagents.unknown;
+}
+
 function inputStateLabel(input: PendingInput): string {
   switch (input.state) {
     case "queued":
@@ -108,6 +115,9 @@ export class AgentBridgeChatView extends ItemView {
   private bannerEl!: HTMLElement;
   private previousEl!: HTMLElement;
   private previousSignature = "";
+  private subagentsEl!: HTMLElement;
+  private subagentsSignature = "";
+  private readonly openSubagents = new Set<string>();
   private scrollerEl!: HTMLElement;
   private timelineEl!: HTMLElement;
   private permissionEl!: HTMLElement;
@@ -212,6 +222,7 @@ export class AgentBridgeChatView extends ItemView {
     this.bannerEl = this.scrollerEl.createDiv({ cls: "agent-bridge-banners" });
     this.previousEl = this.scrollerEl.createDiv({ cls: "agent-bridge-previous-list" });
     this.timelineEl = this.scrollerEl.createDiv({ cls: "agent-bridge-timeline" });
+    this.subagentsEl = this.scrollerEl.createDiv({ cls: "agent-bridge-subagents" });
 
     this.permissionEl = this.rootEl.createDiv({ cls: "agent-bridge-permission" });
     this.inputsEl = this.rootEl.createDiv({ cls: "agent-bridge-inputs" });
@@ -263,6 +274,7 @@ export class AgentBridgeChatView extends ItemView {
     this.renderBanners(snapshot);
     this.renderPreviousSessions(snapshot);
     this.renderTimeline(snapshot);
+    this.renderSubagents(snapshot);
     this.renderPermission(snapshot);
     this.renderInputs(snapshot);
     this.renderComposer(snapshot);
@@ -398,6 +410,66 @@ export class AgentBridgeChatView extends ItemView {
         const row = body.createDiv({ cls: entity.type === "user_message" ? "agent-bridge-previous-user" : "agent-bridge-previous-agent" });
         row.textContent = textOf(entity.content);
       }
+    }
+  }
+
+  private renderSubagents(snapshot: ChatSnapshot): void {
+    const signature = snapshot.subagents
+      .map((subagent) => `${subagent.sessionId}:${subagent.foreground}:${subagent.stopReason ?? ""}:${subagent.title}:${subagent.canCancel}:${subagent.session.rev}`)
+      .join("|");
+    if (signature === this.subagentsSignature) return;
+    this.subagentsSignature = signature;
+    this.subagentsEl.empty();
+    if (snapshot.subagents.length === 0) return;
+
+    this.subagentsEl.createDiv({ cls: "agent-bridge-subagents-heading", text: strings.subagents.heading(snapshot.subagents.length) });
+    for (const subagent of snapshot.subagents) {
+      const details = this.subagentsEl.createEl("details", { cls: "agent-bridge-subagent", attr: { "data-state": subagent.foreground } });
+      details.open = this.openSubagents.has(subagent.sessionId);
+      details.addEventListener("toggle", () => {
+        if (details.open) this.openSubagents.add(subagent.sessionId);
+        else this.openSubagents.delete(subagent.sessionId);
+      });
+
+      const summary = details.createEl("summary", { cls: "agent-bridge-subagent-summary" });
+      if (subagent.description) summary.setAttr("title", subagent.description);
+      const status = summary.createSpan({ cls: "agent-bridge-subagent-status" });
+      status.createSpan({ cls: "agent-bridge-subagent-dot" });
+      status.createSpan({ text: subagentStatusLabel(subagent) });
+      summary.createSpan({ cls: "agent-bridge-subagent-title", text: subagent.title });
+      if (subagent.currentActivity) summary.createSpan({ cls: "agent-bridge-subagent-activity", text: subagent.currentActivity });
+      if (subagent.canCancel && (subagent.foreground === "running" || subagent.foreground === "requires_action")) {
+        const stop = summary.createEl("button", { cls: "agent-bridge-button agent-bridge-subagent-stop", text: strings.subagents.stop });
+        stop.addEventListener("click", (event) => {
+          // Do not toggle the transcript when stopping the child.
+          event.preventDefault();
+          event.stopPropagation();
+          void this.controller?.cancelSubagent(subagent.sessionId);
+        });
+      }
+
+      const body = details.createDiv({ cls: "agent-bridge-subagent-body" });
+      for (const entity of subagent.session.entities.slice(-40)) {
+        if (entity.kind === "message") {
+          if (entity.type === "agent_thought") continue;
+          const text = textOf(entity.content);
+          // A message whose content has not arrived yet adds an empty row; skip it.
+          if (!text.trim()) continue;
+          const row = body.createDiv({ cls: `agent-bridge-subagent-line is-${entity.type}` });
+          const speaker = entity.type === "user_message"
+            ? strings.subagents.instruction
+            : entity.type === "agent_message"
+              ? strings.subagents.reply
+              : strings.subagents.message;
+          row.createSpan({ cls: "agent-bridge-subagent-speaker", text: speaker });
+          row.createSpan({ cls: "agent-bridge-subagent-text", text });
+        } else if (entity.kind === "tool_call") {
+          const row = body.createDiv({ cls: "agent-bridge-subagent-line is-tool" });
+          row.createSpan({ cls: "agent-bridge-subagent-speaker", text: strings.tool.status[entity.status as keyof typeof strings.tool.status] ?? entity.status ?? "" });
+          row.createSpan({ cls: "agent-bridge-subagent-text", text: entity.title?.trim() || strings.tool.fallbackTitle });
+        }
+      }
+      if (body.childElementCount === 0) body.createDiv({ cls: "agent-bridge-subagent-line", text: strings.subagents.empty });
     }
   }
 

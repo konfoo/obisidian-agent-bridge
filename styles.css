@@ -527,3 +527,110 @@
   align-items: center;
   justify-content: space-between;
 }
+
+/* Subagents */
+
+.agent-bridge-subagents {
+  margin-top: var(--size-4-3);
+  padding-top: var(--size-2-3);
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.agent-bridge-subagents:empty {
+  display: none;
+}
+
+.agent-bridge-subagents-heading {
+  margin-bottom: var(--size-2-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.agent-bridge-subagent {
+  margin-bottom: var(--size-2-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+}
+
+.agent-bridge-subagent summary {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  padding: var(--size-2-2) var(--size-2-3);
+  cursor: pointer;
+  font-size: var(--font-ui-small);
+}
+
+.agent-bridge-subagent-title {
+  font-weight: var(--font-medium, 500);
+}
+
+.agent-bridge-subagent-activity {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-bridge-subagent-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-1);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.agent-bridge-subagent-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.agent-bridge-subagent[data-state="running"] .agent-bridge-subagent-dot {
+  background: var(--interactive-accent);
+  animation: agent-bridge-pulse 1.2s ease-in-out infinite;
+}
+
+.agent-bridge-subagent[data-state="requires_action"] .agent-bridge-subagent-dot {
+  background: var(--text-warning);
+}
+
+.agent-bridge-subagent-stop {
+  margin-left: auto;
+}
+
+.agent-bridge-subagent-body {
+  max-height: 260px;
+  overflow: auto;
+  padding: 0 var(--size-2-3) var(--size-2-2);
+}
+
+.agent-bridge-subagent-line {
+  display: flex;
+  gap: var(--size-2-2);
+  padding: var(--size-2-1) 0;
+  border-top: 1px solid var(--background-modifier-border);
+  font-size: var(--font-ui-smaller);
+}
+
+.agent-bridge-subagent-speaker {
+  flex: none;
+  width: 44px;
+  color: var(--text-faint);
+}
+
+.agent-bridge-subagent-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@keyframes agent-bridge-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}

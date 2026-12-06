@@ -7,7 +7,7 @@ import {
   type PermissionResponse,
   describeError,
 } from "../acp/connection";
-import { createSessionState, type ContentBlock, type SessionState, type SessionUpdate } from "../session/state";
+import { createSessionState, type ContentBlock, type ForegroundState, type SessionState, type SessionUpdate } from "../session/state";
 import { applySessionUpdate } from "../session/reducer";
 import type { McpBridge } from "../mcp/bridge";
 
@@ -32,6 +32,33 @@ export interface PendingInput {
   messageId?: string;
   steerOutcome?: string;
   error?: string;
+}
+
+/**
+ * A child session the agent runs for a subagent. The parent announces it with
+ * `subagent_update`; its messages and tool calls arrive as ordinary updates on
+ * the child's own session id.
+ */
+export interface SubagentView {
+  sessionId: string;
+  title: string;
+  description?: string;
+  canCancel: boolean;
+  foreground: ForegroundState;
+  stopReason?: string;
+  /** The child's tool call that is running right now, when there is one. */
+  currentActivity?: string;
+  session: SessionState;
+}
+
+interface SubagentRecord {
+  sessionId: string;
+  title?: string;
+  description?: string;
+  canCancel: boolean;
+  foreground: ForegroundState;
+  stopReason?: string;
+  session: SessionState;
 }
 
 export interface PendingPermission {
@@ -69,8 +96,8 @@ export interface ChatSnapshot {
   autoReconnectExhausted: boolean;
   /** Automatic reconnect attempts made since the last success. */
   reconnectAttempt: number;
-  /** Sessions the agent announced for subagents, kept for later display. */
-  childSessions: SessionState[];
+  /** Child sessions the agent announced, with their transcripts. */
+  subagents: SubagentView[];
   inputs: PendingInput[];
   /** Requests are answered one at a time, in arrival order. */
   permission?: PendingPermission;
@@ -126,7 +153,7 @@ export class ChatController {
     embeddedContext: false,
     supportsResume: false,
     replaying: false,
-    childSessions: [],
+    subagents: [],
     previousSessions: [],
     autoReconnectPending: false,
     autoReconnectExhausted: false,
@@ -139,7 +166,7 @@ export class ChatController {
   private reconnectAttempt = 0;
   private readonly autoReconnect: AutoReconnectOptions;
   private agent?: AgentApi;
-  private readonly children = new Map<string, SessionState>();
+  private readonly subagents = new Map<string, SubagentRecord>();
   private readonly listeners = new Set<(snapshot: ChatSnapshot) => void>();
   private readonly permissionQueue: { pending: PendingPermission; resolve: (response: PermissionResponse) => void }[] = [];
   private readonly elicitationQueue: { pending: PendingElicitation; resolve: (response: ElicitationResponse) => void }[] = [];
@@ -169,6 +196,18 @@ export class ChatController {
     return this.options.mcp;
   }
 
+  /** Stops a subagent's current work. Returns false when the child cannot be cancelled. */
+  async cancelSubagent(sessionId: string): Promise<boolean> {
+    const record = this.subagents.get(sessionId);
+    if (!record?.canCancel || !this.agent) return false;
+    try {
+      await this.agent.cancel(sessionId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Reconnects after the agent process or the connection was lost and resumes
    * the current session, replaying its history. When the agent cannot resume
@@ -196,6 +235,8 @@ export class ChatController {
     this.agent = undefined;
     try {
       await this.options.mcp?.reset();
+      this.subagents.clear();
+      this.patch({ subagents: [] });
       const agent = this.options.createAgent(this.handlers());
       this.agent = agent;
       const info = await agent.connect();
@@ -429,10 +470,10 @@ export class ChatController {
   private async openSession(): Promise<void> {
     const agent = this.agent;
     if (!agent) return;
-    this.children.clear();
+    this.subagents.clear();
     try {
       const { sessionId } = await agent.newSession({ cwd: this.options.cwd, configOptions: this.options.configOptions });
-      this.patch({ session: createSessionState(sessionId), childSessions: [] });
+      this.patch({ session: createSessionState(sessionId), subagents: [] });
     } catch (error) {
       // For example -32000 when the agent needs the user to sign in.
       this.patch({ detail: describeError(error) });
@@ -478,21 +519,88 @@ export class ChatController {
   }
 
   private applyUpdate(sessionId: string, update: SessionUpdate): void {
-    if (update.sessionUpdate === "replay_complete" && sessionId === this.snapshot.session?.sessionId) {
+    const parent = this.snapshot.session;
+
+    // A parent announces its children with subagent_update on its own session.
+    if (parent && sessionId === parent.sessionId && update.sessionUpdate === "subagent_update") {
+      this.applySubagentUpdate(update);
+      return;
+    }
+
+    if (update.sessionUpdate === "replay_complete" && sessionId === parent?.sessionId) {
       this.replayCompleted = true;
       this.patch({ replaying: false });
       return;
     }
-    const current = this.snapshot.session;
-    if (!current || sessionId !== current.sessionId) {
-      const child = this.children.get(sessionId) ?? createSessionState(sessionId);
-      this.children.set(sessionId, applySessionUpdate(child, update));
-      this.patch({ childSessions: [...this.children.values()] });
+
+    if (!parent || sessionId !== parent.sessionId) {
+      const child = this.subagents.get(sessionId) ?? {
+        sessionId,
+        canCancel: false,
+        foreground: "unknown" as ForegroundState,
+        session: createSessionState(sessionId),
+      };
+      child.session = applySessionUpdate(child.session, update);
+      if (update.sessionUpdate === "state_update") {
+        if (typeof update.state === "string") child.foreground = update.state as ForegroundState;
+        child.stopReason = typeof update.stopReason === "string" ? update.stopReason : undefined;
+      }
+      this.subagents.set(sessionId, child);
+      this.patch({ subagents: this.subagentViews() });
       return;
     }
-    const session = applySessionUpdate(current, update);
+
+    const session = applySessionUpdate(parent, update);
     this.patch({ session });
-    if (session.foreground === "idle" && current.foreground !== "idle") this.flushQueue();
+    if (session.foreground === "idle" && parent.foreground !== "idle") this.flushQueue();
+  }
+
+  private applySubagentUpdate(update: SessionUpdate): void {
+    const childId = typeof update.sessionId === "string" ? update.sessionId : undefined;
+    if (!childId) return;
+    const record = this.subagents.get(childId) ?? {
+      sessionId: childId,
+      canCancel: false,
+      foreground: "unknown" as ForegroundState,
+      session: createSessionState(childId),
+    };
+    // Patch semantics: omitted leaves the value, null clears it.
+    if ("title" in update) record.title = typeof update.title === "string" ? update.title : undefined;
+    if ("description" in update) record.description = typeof update.description === "string" ? update.description : undefined;
+    if ("capabilities" in update) {
+      const capabilities = update.capabilities as { cancel?: unknown } | null | undefined;
+      record.canCancel = Boolean(capabilities && typeof capabilities === "object" && "cancel" in capabilities && capabilities.cancel);
+    }
+    const mirrored = update.state as { state?: unknown; stopReason?: unknown } | null | undefined;
+    if (mirrored && typeof mirrored.state === "string") {
+      record.foreground = mirrored.state as ForegroundState;
+      record.stopReason = typeof mirrored.stopReason === "string" ? mirrored.stopReason : undefined;
+    }
+    this.subagents.set(childId, record);
+    this.patch({ subagents: this.subagentViews() });
+  }
+
+  private subagentViews(): SubagentView[] {
+    return [...this.subagents.values()].map((record, index) => {
+      // Only a child that reports itself as working has a current activity; after it
+      // goes idle, an unfinished tool call is history, not something running now.
+      const working = record.foreground === "running" || record.foreground === "requires_action";
+      const running = working
+        ? [...record.session.entities]
+            .reverse()
+            .find((entity) => entity.kind === "tool_call" && (entity.status === "in_progress" || entity.status === "pending" || entity.status === "paused"))
+        : undefined;
+      return {
+        sessionId: record.sessionId,
+        title: record.title ?? `サブエージェント ${index + 1}`,
+        description: record.description,
+        canCancel: record.canCancel,
+        foreground: record.foreground,
+        stopReason: record.stopReason,
+        currentActivity: running?.kind === "tool_call" ? running.title : undefined,
+        session: record.session,
+      };
+    });
   }
 
   /** Sends every queued input as one prompt once the agent is idle. */

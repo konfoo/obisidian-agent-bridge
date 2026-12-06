@@ -156,6 +156,21 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
     running = true;
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "1 2 3" } });
     return { messageId };
+  } else if (message.startsWith("spawn")) {
+    const childId = "child-1";
+    const slow = message === "spawn-slow";
+    // Announce the child on the parent, then report its work on the child session.
+    update({ sessionUpdate: "subagent_update", sessionId: childId, title: "Researcher", description: "Investigates things.", capabilities: { cancel: {} }, state: { state: "running" } });
+    update({ sessionUpdate: "subagent_update", sessionId: childId, title: "Researcher (patched)" });
+    send(ctx.client, childId, { sessionUpdate: "state_update", state: "running" });
+    send(ctx.client, childId, { sessionUpdate: "tool_call_update", toolCallId: "ct1", title: "Search docs", kind: "search", status: "in_progress" });
+    send(ctx.client, childId, { sessionUpdate: "agent_message_chunk", messageId: "cm1", content: { type: "text", text: "child working" } });
+    if (!slow) {
+      send(ctx.client, childId, { sessionUpdate: "tool_call_update", toolCallId: "ct1", status: "completed" });
+      update({ sessionUpdate: "subagent_update", sessionId: childId, state: { state: "idle", stopReason: "end_turn" } });
+      send(ctx.client, childId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+    }
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "spawned" } });
   } else if (message.startsWith("call ")) {
     const [, toolName, ...rest] = message.split(/\s+/);
     const serverId = sessionServerId;
