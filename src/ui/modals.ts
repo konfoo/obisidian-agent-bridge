@@ -119,62 +119,6 @@ export class ElicitationModal extends Modal {
   }
 }
 
-export interface ConsentRequest {
-  title: string;
-  /** Shown as label/value rows; values are shown verbatim as text. */
-  lines: { label: string; value: string }[];
-  approveLabel: string;
-  declineLabel: string;
-  /** Offers a "do not ask again for this" option; its meaning is up to the caller. */
-  rememberLabel?: string;
-}
-
-/**
- * Asks the user to approve an action requested by an MCP App, such as running
- * a tool or opening a link. Closing the dialog counts as declining.
- */
-export class ConsentModal extends Modal {
-  private resolved = false;
-  private remember = false;
-
-  constructor(
-    app: App,
-    private readonly request: ConsentRequest,
-    private readonly onDecide: (approved: boolean, remember: boolean) => void,
-  ) {
-    super(app);
-  }
-
-  override onOpen(): void {
-    this.setTitle(this.request.title);
-    const { contentEl } = this;
-    for (const line of this.request.lines) {
-      const setting = new Setting(contentEl).setName(line.label);
-      setting.descEl.createEl("pre", { cls: "agent-bridge-consent-value", text: line.value });
-    }
-    if (this.request.rememberLabel) {
-      new Setting(contentEl).setName(this.request.rememberLabel).addToggle((toggle) =>
-        toggle.setValue(false).onChange((value) => {
-          this.remember = value;
-        }),
-      );
-    }
-    new Setting(contentEl)
-      .addButton((button) => button.setButtonText(this.request.declineLabel).onClick(() => this.finish(false)))
-      .addButton((button) => button.setButtonText(this.request.approveLabel).setCta().onClick(() => this.finish(true)));
-  }
-
-  override onClose(): void {
-    if (!this.resolved) this.finish(false);
-  }
-
-  private finish(approved: boolean): void {
-    this.resolved = true;
-    this.close();
-    this.onDecide(approved, approved && this.remember);
-  }
-}
-
 export class ConfirmModal extends Modal {
   private resolved = false;
 

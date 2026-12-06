@@ -11,7 +11,6 @@ import {
 } from "../acp/connection";
 import { createSessionState, type ContentBlock, type ForegroundState, type SessionState, type SessionUpdate } from "../session/state";
 import { applySessionUpdate } from "../session/reducer";
-import type { McpBridge } from "../mcp/bridge";
 
 export type InputState = "queued" | "sending" | "accepted" | "failed" | "unconfirmed";
 
@@ -147,8 +146,6 @@ export interface ChatControllerOptions {
   newId?: () => string;
   /** Called once when the controller is disposed. */
   onDispose?: () => void;
-  /** MCP servers the agent reaches through this conversation. */
-  mcp?: McpBridge;
   /** Retries a lost connection automatically with exponential backoff. */
   autoReconnect?: Partial<AutoReconnectOptions>;
   /** Session to reopen on start instead of creating a new one. */
@@ -218,10 +215,6 @@ export class ChatController {
     return this.snapshot;
   }
 
-  get bridge(): McpBridge | undefined {
-    return this.options.mcp;
-  }
-
   get cwd(): string {
     return this.options.cwd;
   }
@@ -264,7 +257,6 @@ export class ChatController {
     this.agent?.dispose();
     this.agent = undefined;
     try {
-      await this.options.mcp?.reset();
       this.subagents.clear();
       this.patch({ subagents: [] });
       const agent = this.options.createAgent(this.handlers());
@@ -512,18 +504,6 @@ export class ChatController {
     }
   }
 
-  /**
-   * Adds a tool call that Agent Bridge ran itself (not the agent), so its App
-   * has a place in the timeline. Returns the tool call id.
-   */
-  recordHostToolCall(title: string): string {
-    const session = this.snapshot.session;
-    if (!session) return "";
-    const toolCallId = `local-${++this.key}`;
-    this.patch({ session: applySessionUpdate(session, { sessionUpdate: "tool_call_update", toolCallId, title, status: "completed" }) });
-    return toolCallId;
-  }
-
   /** Removes an input that has not been sent yet. */
   removeQueued(localId: string): void {
     const input = this.snapshot.inputs.find((candidate) => candidate.localId === localId);
@@ -580,7 +560,6 @@ export class ChatController {
     this.reconnectTimer = undefined;
     this.rejectPending();
     this.agent?.dispose();
-    void this.options.mcp?.close();
     this.listeners.clear();
     this.options.onDispose?.();
   }

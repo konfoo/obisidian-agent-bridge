@@ -4,4 +4,3 @@ main.js
 .DS_Store
 *.log
 .dev/
-src/apps/demo-app.bundle.txt

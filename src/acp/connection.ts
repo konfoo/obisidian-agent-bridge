@@ -3,7 +3,6 @@ import * as acp from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { toSlashCommands, type ContentBlock, type SessionUpdate, type SlashCommand } from "../session/state";
 import type { SpawnSpec } from "./command";
 import { resolveCommand } from "./command";
-import type { McpBridge } from "../mcp/bridge";
 
 export type ConnectionStatus = "connecting" | "ready" | "error";
 
@@ -66,8 +65,6 @@ export interface InitializeInfo {
   skillSupported: boolean;
   /** Skill blocks may appear anywhere and more than once in a prompt. */
   skillInline: boolean;
-  /** The agent accepts MCP servers over the ACP connection. */
-  mcpOverAcp: boolean;
   /** The agent advertises session methods, so an existing session can be resumed. */
   supportsResume: boolean;
   /** The agent can list its sessions for a history view. */
@@ -205,7 +202,6 @@ export class AgentConnection implements AgentApi {
     private readonly spec: SpawnSpec,
     private readonly handlers: AgentHandlers,
     private readonly clientInfo: { name: string; version: string },
-    private readonly mcp?: McpBridge,
   ) {
     this.app = acp
       .client({ name: clientInfo.name })
@@ -213,11 +209,6 @@ export class AgentConnection implements AgentApi {
         const params = ctx.params as unknown as Raw;
         return this.handlers.requestPermission(toPermissionRequest(params), typeof params.sessionId === "string" ? params.sessionId : undefined);
       })
-      .onRequest(acp.methods.client.mcp.message, (ctx) =>
-        this.mcp
-          ? this.mcp.handleRequest(ctx)
-          : Promise.resolve({ error: { code: -32601, message: "No MCP servers are bridged." } }),
-      )
       .onRequest(acp.methods.client.elicitation.create, (ctx) => {
         const params = ctx.params as unknown as Raw;
         // Only form mode is advertised; anything else is declined rather than guessed.
@@ -300,7 +291,6 @@ export class AgentConnection implements AgentApi {
     const session = (capabilities.session ?? {}) as Raw;
     const prompt = (session.prompt ?? {}) as Raw;
     const skill = (prompt.skill ?? {}) as Raw;
-    const mcp = (session.mcp ?? {}) as Raw;
     const meta = (result._meta ?? {}) as Raw;
     const steering = (meta.steering ?? {}) as Raw;
     const authMethods = Array.isArray(result.authMethods) ? result.authMethods : [];
@@ -316,18 +306,12 @@ export class AgentConnection implements AgentApi {
       imageSupported: prompt.image !== undefined && prompt.image !== null,
       skillSupported: prompt.skill !== undefined && prompt.skill !== null,
       skillInline: skill.inline !== undefined && skill.inline !== null,
-      mcpOverAcp: mcp.acp !== undefined && mcp.acp !== null,
       // `capabilities.session` present means the baseline session methods, including resume and list.
       supportsResume: capabilities.session !== undefined && capabilities.session !== null,
       supportsSessionList: capabilities.session !== undefined && capabilities.session !== null,
       supportsDelete: session.delete !== undefined && session.delete !== null,
       supportsFork: session.fork !== undefined && session.fork !== null,
     };
-    if (this.mcp && this.mcp.serverNames().length > 0 && !this.info.mcpOverAcp) {
-      throw new Error(`"${this.info.agentName}" does not accept MCP servers over the ACP connection.`);
-    }
-    // Register MCP servers before any session is created; the agent discovers them at setup.
-    await this.mcp?.attach(this.agent);
     this.handlers.onStatus("ready");
     return this.info;
   }
@@ -344,21 +328,17 @@ export class AgentConnection implements AgentApi {
 
   async newSession(params: { cwd: string; configOptions?: Record<string, string> }): Promise<SessionSetup> {
     const configOptions = Object.entries(params.configOptions ?? {}).map(([configId, value]) => ({ configId, type: "id" as const, value }));
-    const mcpServers = this.mcp?.declarations() ?? [];
     const result = await this.agent.request(acp.methods.agent.session.new, {
       cwd: params.cwd,
       ...(configOptions.length ? { configOptions } : {}),
-      ...(mcpServers.length ? { mcpServers } : {}),
     });
     return { sessionId: result.sessionId, commands: toSlashCommands(result.availableCommands) };
   }
 
   async resumeSession(params: { sessionId: string; cwd: string; replay: boolean }): Promise<SessionSetup> {
-    const mcpServers = this.mcp?.declarations() ?? [];
     const result = await this.agent.request(acp.methods.agent.session.resume, {
       sessionId: params.sessionId,
       cwd: params.cwd,
-      ...(mcpServers.length ? { mcpServers } : {}),
       ...(params.replay ? { replayFrom: { type: "start" as const } } : {}),
     } as never);
     // The response confirms that the session is active again; it carries no new id.
@@ -395,11 +375,9 @@ export class AgentConnection implements AgentApi {
   }
 
   async forkSession(params: { sessionId: string; cwd: string; cursorId?: string }): Promise<SessionSetup> {
-    const mcpServers = this.mcp?.declarations() ?? [];
     const result = await this.agent.request(acp.methods.agent.session.fork, {
       sessionId: params.sessionId,
       cwd: params.cwd,
-      ...(mcpServers.length ? { mcpServers } : {}),
       ...(params.cursorId ? { cursorId: params.cursorId } : {}),
     } as never);
     const response = result as unknown as { sessionId?: string; availableCommands?: unknown };

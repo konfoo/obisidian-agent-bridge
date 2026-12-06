@@ -127,9 +127,6 @@ export const strings = {
   },
   notice: {
     authRequired: "エージェントのログインが必要です。ターミナルで `codex login` を実行するか、設定を確認してください。",
-    demoUnavailable: "設定でデモアプリを有効にしてから、新しい会話を開始してください。",
-    mcpBridgeDisabled: "「Codex の MCP サーバーを優先する」が有効なため、MCP Apps は利用できません。",
-    messageInserted: "アプリからのメッセージを入力欄に入れました。内容を確認して送信してください。",
   },
   history: {
     heading: "会話の履歴",
@@ -173,17 +170,5 @@ export const strings = {
     autoExhausted: "自動再接続を中止しました。手動で再接続できます。",
     stopAuto: "自動再接続を中止",
     unconfirmed: "接続が切れる前に送った指示が届いたか確認できません。再送すると、届いていた場合は同じ内容が二重に送られる可能性があります。",
-  },
-  apps: {
-    toolConsentTitle: "MCP アプリがツールの実行を求めています",
-    linkConsentTitle: "MCP アプリがリンクを開こうとしています",
-    server: "サーバー",
-    tool: "ツール",
-    arguments: "引数",
-    url: "リンク先",
-    approve: "許可",
-    decline: "拒否",
-    rememberTool: "このツールは今後確認しない（この会話の間）",
-    failed: "アプリを表示できませんでした",
   },
 } as const;

@@ -1,4 +1,3 @@
-import { getToolUiResourceUri } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { join } from "node:path";
 import {
   Component,
@@ -14,13 +13,9 @@ import {
   setTooltip,
   type WorkspaceLeaf,
 } from "obsidian";
-import { DEMO_SERVER_NAME, DEMO_TOOL_NAME } from "../apps/demo-server";
-import { type AppHostHooks, type AppInstance, type AppMountRequest, mountApp } from "../apps/host";
-import { uiResourceFromReadResult } from "../apps/sandbox";
 import { isForegroundActive, type ChatController, type ChatSnapshot, type PendingInput } from "../chat/controller";
 import type { SessionState } from "../session/state";
 import type AgentBridgePlugin from "../main";
-import type { AgentToolCall } from "../mcp/bridge";
 import {
   type ContentBlock,
   entityKey,
@@ -44,7 +39,7 @@ import {
 import { copyText } from "./clipboard";
 import { isDiffBlock, renderDiffBlock } from "./diff";
 import { turnMarkdown } from "./transcript";
-import { ConfirmModal, ConsentModal, type ConsentRequest, ElicitationModal, SessionHistoryModal } from "./modals";
+import { ConfirmModal, ElicitationModal, SessionHistoryModal } from "./modals";
 import { extractImageTargets, extractWikiLinks, isInsideCode, type ImageTarget } from "../wiki/links";
 import { strings } from "./strings";
 
@@ -152,13 +147,6 @@ export class AgentBridgeChatView extends ItemView {
   private commandsSignature = "";
   private images: ImageAttachment[] = [];
   private stickToBottom = true;
-  /** Tool calls whose App should be shown, keyed by tool call id. */
-  private readonly appRequests = new Map<string, AppMountRequest>();
-  private readonly appInstances = new Map<string, AppInstance>();
-  private readonly mountingApps = new Set<string>();
-  private localToolCallSeq = 0;
-  /** Tool calls the user approved for the rest of this conversation. */
-  private readonly allowedTools = new Set<string>();
 
   private rootEl!: HTMLElement;
   private statusEl!: HTMLElement;
@@ -206,7 +194,6 @@ export class AgentBridgeChatView extends ItemView {
     const controller = this.plugin.createChatController();
     this.controller = controller;
     this.unsubscribe = controller.subscribe((snapshot) => this.scheduleRender(snapshot));
-    if (controller.bridge) controller.bridge.onAgentToolCall = (call) => void this.onAgentToolCall(call);
     await controller.start();
   }
 
@@ -216,34 +203,8 @@ export class AgentBridgeChatView extends ItemView {
     this.frame = 0;
     this.timer = 0;
     this.unsubscribe?.();
-    for (const instance of this.appInstances.values()) instance.dispose();
-    this.appInstances.clear();
     this.controller?.dispose();
     this.controller = undefined;
-  }
-
-  /** Shows the bundled demo App in this conversation. Returns false when the demo server is off. */
-  showDemoApp(): boolean {
-    if (this.plugin.settings.nativeMcpOnly) {
-      new Notice(strings.notice.mcpBridgeDisabled);
-      return false;
-    }
-    const controller = this.controller;
-    if (!controller?.bridge?.serverNames().includes(DEMO_SERVER_NAME)) {
-      new Notice(strings.notice.demoUnavailable);
-      return false;
-    }
-    const args = { message: "Obsidian から表示" };
-    const id = controller.recordHostToolCall(`${DEMO_SERVER_NAME}: ${DEMO_TOOL_NAME}`);
-    this.appRequests.set(id, {
-      serverName: DEMO_SERVER_NAME,
-      toolName: DEMO_TOOL_NAME,
-      args,
-      result: controller.bridge.callToolAsHost(DEMO_SERVER_NAME, DEMO_TOOL_NAME, args),
-    });
-    this.stickToBottom = true;
-    this.scheduleRender(controller.current);
-    return true;
   }
 
   /** Called by plugin commands operating on the active view. */
@@ -660,17 +621,6 @@ export class AgentBridgeChatView extends ItemView {
         this.entityEls.delete(key);
       }
     }
-    const toolCallIds = new Set(
-      entities.flatMap((entity) => (entity.kind === "tool_call" ? [entity.id] : [])),
-    );
-    for (const [key, instance] of this.appInstances) {
-      if (!toolCallIds.has(key)) {
-        instance.dispose();
-        this.appInstances.delete(key);
-        this.appRequests.delete(key);
-      }
-    }
-
     const commandsSignature = (snapshot.session?.commands ?? []).map((command) => `${command.type}:${command.name}`).join("|");
     const commandsChanged = commandsSignature !== this.commandsSignature;
     this.commandsSignature = commandsSignature;
@@ -911,115 +861,6 @@ export class AgentBridgeChatView extends ItemView {
     if (previous) previous.replaceWith(card);
     else el.appendChild(card);
 
-    if (this.appRequests.has(entity.id)) {
-      const instance = this.appInstances.get(entity.id);
-      if (instance) {
-        if (instance.iframe.parentElement !== el) el.appendChild(instance.iframe);
-      } else if (!this.mountingApps.has(entity.id)) {
-        const container = el.createDiv({ cls: "agent-bridge-app-host" });
-        void this.mountApp(entity.id, container);
-      }
-    }
-  }
-
-  /** Decides whether a tool call has an App, and schedules it to be shown with the call. */
-  private async onAgentToolCall(call: AgentToolCall): Promise<void> {
-    const bridge = this.controller?.bridge;
-    if (!bridge) return;
-    const tool = await bridge.tool(call.serverName, call.toolName);
-    const resourceUri = tool ? getToolUiResourceUri(tool as never) : undefined;
-    if (!resourceUri) return;
-
-    let key = call.toolCallId;
-    if (!key) {
-      // Without attribution the App is attached to a tool call recorded by Agent Bridge.
-      key = this.controller?.recordHostToolCall(`${call.serverName}: ${call.toolName}`) ?? "";
-    }
-    this.appRequests.set(key, { serverName: call.serverName, toolName: call.toolName, args: call.args, result: call.result });
-    if (this.controller) this.scheduleRender(this.controller.current);
-  }
-
-  private async mountApp(key: string, container: HTMLElement): Promise<void> {
-    const request = this.appRequests.get(key);
-    const bridge = this.controller?.bridge;
-    if (!request || !bridge) return;
-    this.mountingApps.add(key);
-    try {
-      const tool = await bridge.tool(request.serverName, request.toolName);
-      const resourceUri = tool ? getToolUiResourceUri(tool as never) : undefined;
-      if (!resourceUri) return;
-      const instance = await mountApp(this.contentEl.doc, container, resourceUri, request, this.appHooks(), {
-        name: "agent-bridge",
-        version: this.plugin.manifest.version,
-      });
-      if (!this.controller) {
-        // The view closed while the App was starting.
-        instance.dispose();
-        return;
-      }
-      this.appInstances.set(key, instance);
-      this.plugin.diagnostic.write({ event: "app-mounted", server: request.serverName, tool: request.toolName });
-    } catch (error) {
-      container.empty();
-      container.createDiv({ cls: "agent-bridge-banner is-error" }).textContent = `${strings.apps.failed}: ${String(error)}`;
-    } finally {
-      this.mountingApps.delete(key);
-    }
-  }
-
-  private appHooks(): AppHostHooks {
-    const ask = (request: ConsentRequest): Promise<boolean> =>
-      new Promise((resolve) => new ConsentModal(this.app, request, (approved) => resolve(approved)).open());
-    return {
-      readResource: async (serverName, uri) => uiResourceFromReadResult(await this.controller?.bridge?.readResource(serverName, uri)),
-      callTool: (serverName, toolName, args) => {
-        const bridge = this.controller?.bridge;
-        if (!bridge) throw new Error("The conversation was closed.");
-        return bridge.callToolAsHost(serverName, toolName, args);
-      },
-      requestToolConsent: (info) => {
-        const key = `${info.serverName}\u0000${info.toolName}`;
-        const remembered = this.allowedTools.has(key);
-        this.plugin.diagnostic.write({ event: "tool-consent-request", server: info.serverName, tool: info.toolName, remembered });
-        if (remembered) return Promise.resolve(true);
-        return new Promise((resolve) =>
-          new ConsentModal(
-            this.app,
-            {
-              title: strings.apps.toolConsentTitle,
-              lines: [
-                { label: strings.apps.server, value: info.serverName },
-                { label: strings.apps.tool, value: info.toolName },
-                { label: strings.apps.arguments, value: JSON.stringify(info.args ?? {}, null, 2) },
-              ],
-              approveLabel: strings.apps.approve,
-              declineLabel: strings.apps.decline,
-              rememberLabel: strings.apps.rememberTool,
-            },
-            (approved, remember) => {
-              if (remember) this.allowedTools.add(key);
-              this.plugin.diagnostic.write({ event: "tool-consent-decision", server: info.serverName, tool: info.toolName, approved, remember });
-              resolve(approved);
-            },
-          ).open(),
-        );
-      },
-      requestOpenLink: (url) =>
-        ask({
-          title: strings.apps.linkConsentTitle,
-          lines: [{ label: strings.apps.url, value: url }],
-          approveLabel: strings.apps.approve,
-          declineLabel: strings.apps.decline,
-        }),
-      onMessage: (_serverName, text) => {
-        // Messages from an App go to the composer; the user decides whether to send them.
-        this.inputEl.value = text;
-        this.resizeInput();
-        this.inputEl.focus();
-        new Notice(strings.notice.messageInserted);
-      },
-      onProbe: (probe) => this.plugin.diagnostic.write({ event: "app-probe", ...probe }),
-    };
   }
 
   private renderPermission(snapshot: ChatSnapshot): void {

@@ -5,8 +5,6 @@ import { AgentConnection } from "./acp/connection";
 import { expandHome } from "./acp/command";
 import { ChatController } from "./chat/controller";
 import { runSelfTest } from "./dev/self-test";
-import { createDemoServer, DEMO_SERVER_NAME } from "./apps/demo-server";
-import { McpBridge } from "./mcp/bridge";
 import { DiagnosticLog } from "./log/diagnostic-log";
 import {
   AgentBridgeSettingTab,
@@ -14,7 +12,7 @@ import {
   DEFAULT_WORKSPACE_DIR,
   type AgentBridgeSettings,
 } from "./settings";
-import { parseKeyValue, parseLines, parseServerConfigs } from "./settings-parsers";
+import { parseKeyValue, parseLines } from "./settings-parsers";
 import { textOf, type SessionState } from "./session/state";
 import { type MomentLike, resolveExportDestination } from "./export-template";
 import { sessionToMarkdown, type TranscriptMeta } from "./ui/transcript";
@@ -69,15 +67,6 @@ export default class AgentBridgePlugin extends Plugin {
       checkCallback: (checking) => this.withActiveView(checking, (view) => void view.newSession()),
     });
     this.addCommand({
-      id: "show-demo-app",
-      name: "デモアプリを表示",
-      checkCallback: (checking) =>
-        this.withActiveView(checking, (view) => {
-          if (!view.showDemoApp()) return false;
-          return true;
-        }),
-    });
-    this.addCommand({
       id: "history",
       name: "会話の履歴",
       checkCallback: (checking) => this.withActiveView(checking, (view) => void view.openHistory()),
@@ -126,7 +115,6 @@ export default class AgentBridgePlugin extends Plugin {
   createChatController(): ChatController {
     const logging = this.settings.diagnosticLog;
     if (logging && !this.diagnostic.isOpen) void this.openDiagnostics();
-    const bridge = this.createMcpBridge();
     const clientInfo = { name: "agent-bridge", version: this.manifest.version };
     const cwd = this.resolveWorkspaceDir();
     const last = this.settings.lastSession;
@@ -138,7 +126,6 @@ export default class AgentBridgePlugin extends Plugin {
         void this.saveData(this.settings);
       },
       configOptions: parseKeyValue(this.settings.sessionOptions),
-      mcp: bridge,
       autoReconnect: {
         enabled: this.settings.autoReconnect,
         maxAttempts: this.settings.autoReconnectMaxAttempts,
@@ -157,7 +144,6 @@ export default class AgentBridgePlugin extends Plugin {
             onRawMessage: logging ? (direction, message) => this.diagnostic.write({ dir: direction, message }) : undefined,
           },
           clientInfo,
-          bridge,
         ),
       onTurnEnd: () => void this.autoExportTranscript(controller),
       onDispose: () => this.controllers.delete(controller),
@@ -171,25 +157,6 @@ export default class AgentBridgePlugin extends Plugin {
     const adapter = this.app.vault.adapter;
     const vaultRoot = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : "";
     return join(vaultRoot, this.manifest.dir ?? "");
-  }
-
-  /** Builds the MCP bridge for one conversation from the configured servers. */
-  private createMcpBridge(): McpBridge {
-    const clientInfo = { name: "agent-bridge", version: this.manifest.version };
-    const bridge = new McpBridge(clientInfo, {
-      createDemo: this.settings.demoServer
-        ? () => createDemoServer(clientInfo, { onReport: (report) => this.diagnostic.write({ event: "demo-report", report }) })
-        : undefined,
-    });
-    if (!this.settings.nativeMcpOnly) {
-      if (this.settings.demoServer) bridge.addUpstream({ type: "demo" });
-      try {
-        for (const config of parseServerConfigs(this.settings.mcpServers)) bridge.addUpstream(config);
-      } catch (error) {
-        new Notice(`Agent Bridge: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    return bridge;
   }
 
   /** The title of the conversation in this plugin's views, for settings previews. */

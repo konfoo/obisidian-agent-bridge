@@ -37,8 +37,6 @@ const save = () => {
 const app = acp.agent({ name: "fake-agent" });
 let running = false;
 let currentSession;
-let sessionServerId;
-let sessionTools = [];
 
 const send = (client, sessionId, update) => {
   state.history.push({ sessionId, update });
@@ -53,7 +51,7 @@ const recordMessage = (message) => {
 
 app.onRequest(acp.methods.agent.initialize, () => ({
   protocolVersion: args.has("--v1") ? 1 : acp.PROTOCOL_VERSION,
-  capabilities: { session: { prompt: { embeddedContext: {}, image: {}, skill: { inline: {} } }, mcp: { acp: {} }, delete: {}, fork: {} } },
+  capabilities: { session: { prompt: { embeddedContext: {}, image: {}, skill: { inline: {} } }, delete: {}, fork: {} } },
   info: { name: "fake-agent", version: "0.0.1" },
   ...(supportsSteering ? { _meta: { steering: { supported: true } } } : {}),
 }));
@@ -69,13 +67,6 @@ app.onRequest(acp.methods.agent.session.new, async (ctx) => {
   state.sessionCwds[sessionId] = ctx.params.cwd;
   currentSession = sessionId;
   save();
-  const declared = (ctx.params.mcpServers ?? []).find((server) => server.type === "acp");
-  if (declared) {
-    const meta = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} };
-    await ctx.client.request("mcp/message", { serverId: declared.serverId, requestId: "r-discover", method: "server/discover", params: { _meta: meta } });
-    sessionServerId = declared.serverId;
-    sessionTools = (await ctx.client.request("mcp/message", { serverId: declared.serverId, requestId: "r-list", method: "tools/list", params: { _meta: meta } })).result?.tools?.map((tool) => tool.name) ?? [];
-  }
   return { sessionId, configOptions: [], availableCommands: commands };
 });
 
@@ -252,20 +243,6 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
       ],
     });
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "commands updated" } });
-  } else if (message.startsWith("call ")) {
-    const [, toolName, ...rest] = message.split(/\s+/);
-    const serverId = sessionServerId;
-    update({ sessionUpdate: "tool_call_update", toolCallId: "c9", title: `${serverId}: ${toolName}`, kind: "execute", status: "in_progress" });
-    const outcome = await ctx.client.request("mcp/message", {
-      serverId,
-      requestId: `r-${Date.now()}`,
-      sessionId,
-      toolCallId: "c9",
-      method: "tools/call",
-      params: { name: toolName, arguments: { message: rest.join(" ") }, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } },
-    });
-    update({ sessionUpdate: "tool_call_update", toolCallId: "c9", status: "completed" });
-    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `tools=${sessionTools.join(",")}; result=${outcome.result?.content?.[0]?.text ?? JSON.stringify(outcome).slice(0, 120)}` } });
   } else {
     update({ sessionUpdate: "tool_call_update", toolCallId: "c1", title: "echo hi", kind: "execute", status: "in_progress" });
     update({ sessionUpdate: "tool_call_content_chunk", toolCallId: "c1", content: { type: "text", text: "hi" } });

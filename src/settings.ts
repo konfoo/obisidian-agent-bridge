@@ -23,12 +23,6 @@ export interface AgentBridgeSettings {
   workspaceDir: string;
   /** Opt-in: records protocol messages, which include conversation text. */
   diagnosticLog: boolean;
-  /** One MCP server per line: `name | command args` or `name | https://url`. */
-  mcpServers: string;
-  /** Disables the plugin's ACP MCP bridge so Codex can use its own MCP servers. */
-  nativeMcpOnly: boolean;
-  /** Enables the bundled demo server, which provides one MCP App. */
-  demoServer: boolean;
   /** Retries a lost connection automatically. */
   autoReconnect: boolean;
   /** Reopens the session used last time when a view starts. */
@@ -62,9 +56,6 @@ export const DEFAULT_SETTINGS: AgentBridgeSettings = {
   useVaultAsWorkspace: false,
   workspaceDir: "",
   diagnosticLog: false,
-  mcpServers: "",
-  nativeMcpOnly: false,
-  demoServer: false,
   autoReconnect: true,
   autoReconnectMaxAttempts: 6,
   restoreLastSession: true,
@@ -208,22 +199,6 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
         control: { type: "toggle", key: "diagnosticLog" },
       },
       {
-        type: "group",
-        heading: "MCP Apps",
-        items: [
-          {
-            name: "Codex の MCP サーバーを優先する",
-            desc: "オンにすると、プラグインの MCP ブリッジと MCP Apps を無効にします。Codex の MCP 2026-07-28 は全体で有効になるため、Codex 自身の旧プロトコル MCP サーバーと併用できません。新しい会話または再読み込みで反映されます。",
-            control: { type: "toggle", key: "nativeMcpOnly" },
-          },
-          {
-            name: "デモアプリを有効にする",
-            desc: "プラグインに同梱されたデモ用の MCP サーバーを会話で使えるようにします。",
-            control: { type: "toggle", key: "demoServer", disabled: () => this.plugin.settings.nativeMcpOnly },
-          },
-        ],
-      },
-      {
         type: "page",
         name: "Advanced",
         desc: "起動引数、環境変数、セッションのオプションを指定します。",
@@ -249,11 +224,6 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
               defaultValue: 6,
               disabled: () => !this.plugin.settings.autoReconnect,
             },
-          },
-          {
-            name: "MCP サーバー",
-            desc: "1行に1つ、「名前 | 起動コマンドと引数」または「名前 | URL」の形式で書きます。例: docs | npx -y my-mcp-server",
-            control: { type: "textarea", key: "mcpServers", rows: 5, disabled: () => this.plugin.settings.nativeMcpOnly },
           },
           {
             name: "セッションのオプション",

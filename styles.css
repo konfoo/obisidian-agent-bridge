@@ -385,36 +385,6 @@
   color: var(--text-muted);
 }
 
-/* MCP Apps */
-
-.agent-bridge-app-host {
-  margin-top: var(--size-2-2);
-}
-
-.agent-bridge-app-frame {
-  display: block;
-  width: 100%;
-  height: 320px;
-  border: 0;
-  border-radius: var(--radius-m);
-  background: var(--background-primary);
-}
-
-.agent-bridge-app-frame.has-border {
-  border: 1px solid var(--background-modifier-border);
-}
-
-.agent-bridge-consent-value {
-  margin: var(--size-2-1) 0 0;
-  padding: var(--size-2-2) var(--size-2-3);
-  border-radius: var(--radius-s);
-  background: var(--background-secondary);
-  white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 220px;
-  overflow: auto;
-}
-
 /* Diffs in tool calls */
 
 .agent-bridge-diff {

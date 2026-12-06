@@ -1,7 +1,7 @@
 {
   "name": "obsidian-agent-bridge",
   "version": "0.0.1",
-  "description": "Chat with ACP agents such as Codex and host MCP Apps inside Obsidian.",
+  "description": "Chat with ACP agents such as Codex inside Obsidian.",
   "private": true,
   "type": "module",
   "license": "UNLICENSED",
@@ -10,23 +10,12 @@
     "dev": "node esbuild.config.mjs dev",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "install-dev": "node scripts/install-dev.mjs",
-    "gen:demo-app": "node scripts/build-demo-app.mjs",
-    "prebuild": "node scripts/build-demo-app.mjs",
-    "predev": "node scripts/build-demo-app.mjs",
-    "pretypecheck": "node scripts/build-demo-app.mjs",
-    "pretest": "node scripts/build-demo-app.mjs"
+    "install-dev": "node scripts/install-dev.mjs"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.12.1",
-    "@modelcontextprotocol/client": "2.4.0",
-    "@modelcontextprotocol/core": "2.4.0",
-    "@modelcontextprotocol/ext-apps": "2.0.4",
-    "@modelcontextprotocol/server": "2.4.0",
-    "zod": "4.2.0"
+    "@agentclientprotocol/sdk": "2.12.1"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "22.20.7",
     "esbuild": "0.28.2",
     "obsidian": "1.16.0",
