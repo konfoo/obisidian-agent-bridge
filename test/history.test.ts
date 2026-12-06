@@ -43,6 +43,24 @@ function messages(snapshot: ChatSnapshot): string[] {
 }
 
 describe("session history", () => {
+  it("silently starts a new session when the remembered session cannot be restored", async () => {
+    const statePath = join(mkdtempSync(join(tmpdir(), "agent-bridge-")), "state.json");
+    const failed: string[] = [];
+    const controller = harness(statePath, {
+      restoreSessionId: "missing",
+      onRestoreFailed: (sessionId) => failed.push(sessionId),
+    });
+    try {
+      await controller.start();
+      expect(failed).toEqual(["missing"]);
+      expect(controller.current.phase).toBe("ready");
+      expect(controller.current.detail).toBeUndefined();
+      expect(controller.current.session?.sessionId).toBeTruthy();
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it("lists the agent's sessions and restores one with its history", async () => {
     const statePath = join(mkdtempSync(join(tmpdir(), "agent-bridge-")), "state.json");
     const controller = harness(statePath);

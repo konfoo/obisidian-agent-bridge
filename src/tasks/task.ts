@@ -11,6 +11,23 @@ export interface TaskRequest {
   workspace?: "configured" | "vault" | { cwd: string };
   /** The note hosting the button, captured when the task is requested. */
   context?: { path: string; text: string };
+  /** ACP config options overridden for this task only. */
+  config?: Record<string, string | boolean>;
+}
+
+/** Config options that a task may never change from the configured defaults. */
+export const TASK_LOCKED_CONFIG = {
+  categories: ["mode", "collaboration_mode"],
+  configIds: ["collaboration_mode"],
+};
+
+export function isTaskLockedConfig(option: {
+  configId: string;
+  category?: string;
+}): boolean {
+  return option.category === "mode"
+    || option.category === "collaboration_mode"
+    || option.configId === "collaboration_mode";
 }
 
 export interface TaskPendingAction {
@@ -35,6 +52,11 @@ export interface TaskResult {
   stopReason?: string;
   text: string;
   error?: string;
+  config?: {
+    requested: Record<string, string | boolean>;
+    applied: Record<string, string | boolean>;
+    ignored: string[];
+  };
 }
 
 /** One agent task rendered in its own chat view. */
@@ -48,6 +70,8 @@ export class AgentTask {
   private sent = false;
   private turnStarted = false;
   private finished = false;
+  private readonly configApplied: Record<string, string | boolean> = {};
+  private readonly configIgnored: string[] = [];
   private resolveResult!: (result: TaskResult) => void;
 
   constructor(
@@ -59,6 +83,7 @@ export class AgentTask {
     this.result = new Promise((resolve) => {
       this.resolveResult = resolve;
     });
+    this.unsubscribe = this.controller.subscribe((snapshot) => this.onSnapshot(snapshot));
   }
 
   get state(): TaskSnapshot {
@@ -73,8 +98,6 @@ export class AgentTask {
 
   attachView(leaf: WorkspaceLeaf): void {
     this.leaf = leaf;
-    this.unsubscribe?.();
-    this.unsubscribe = this.controller.subscribe((snapshot) => this.onSnapshot(snapshot));
   }
 
   /** Whether the task's chat tab is the one the user is looking at. */
@@ -87,6 +110,11 @@ export class AgentTask {
     this.started = true;
     try {
       await this.controller.start();
+      const configError = await this.applyConfig();
+      if (configError) {
+        this.finish("error", configError);
+        return;
+      }
       const blocks: ContentBlock[] = [];
       let prompt = this.request.prompt;
       if (this.request.context) {
@@ -137,6 +165,42 @@ export class AgentTask {
 
   fail(error: string): void {
     this.finish("error", error);
+  }
+
+  private async applyConfig(): Promise<string | undefined> {
+    const requested = this.request.config;
+    if (!requested) return undefined;
+    const options = this.controller.current.session?.configOptions ?? [];
+    for (const [configId, raw] of Object.entries(requested)) {
+      const option = options.find((candidate) => candidate.configId === configId);
+      if (!option) {
+        this.configIgnored.push(configId);
+        return `設定 ${configId} は利用できません。`;
+      }
+      if (isTaskLockedConfig(option)) {
+        return `設定 ${configId} はタスクでは変更できません。`;
+      }
+
+      let value: string | boolean;
+      if (option.type === "boolean") {
+        if (typeof raw === "boolean") value = raw;
+        else if (raw === "true" || raw === "false") value = raw === "true";
+        else return `設定 ${configId} の値が正しくありません。`;
+      } else if (option.type === "select") {
+        if (typeof raw !== "string") return `設定 ${configId} の値が正しくありません。`;
+        value = raw;
+      } else {
+        return `設定 ${configId} は変更できません。`;
+      }
+
+      const result = await this.controller.setConfigOption(configId, value);
+      if (!result.ok) {
+        this.configIgnored.push(configId);
+        return result.error ?? `設定 ${configId} を変更できませんでした。`;
+      }
+      this.configApplied[configId] = raw;
+    }
+    return undefined;
   }
 
   private onSnapshot(snapshot: ChatSnapshot): void {
@@ -204,6 +268,15 @@ export class AgentTask {
       ...(session?.stopReason ? { stopReason: session.stopReason } : {}),
       text: finalAssistantText(session),
       ...(error ? { error } : {}),
+      ...(this.request.config
+        ? {
+          config: {
+            requested: this.request.config,
+            applied: { ...this.configApplied },
+            ignored: [...this.configIgnored],
+          },
+        }
+        : {}),
     };
     this.update({
       status,

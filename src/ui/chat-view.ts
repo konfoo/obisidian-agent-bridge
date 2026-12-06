@@ -15,6 +15,7 @@ import {
 } from "obsidian";
 import { isForegroundActive, type ChatController, type ChatSnapshot, type PendingInput } from "../chat/controller";
 import type { SessionState } from "../session/state";
+import { isTaskLockedConfig } from "../tasks/task";
 import type AgentBridgePlugin from "../main";
 import {
   type ContentBlock,
@@ -1006,13 +1007,17 @@ export class AgentBridgeChatView extends ItemView {
     const disabled = snapshot.phase !== "ready" || snapshot.replaying || snapshot.configPending !== undefined;
     for (const option of options) {
       const pending = snapshot.configPending === option.configId;
+      const locked = Boolean(this.taskId) && isTaskLockedConfig(option);
       if (option.type === "boolean") {
         const item = this.configEl.createEl("label", { cls: "agent-bridge-config-item" });
         item.toggleClass("is-pending", pending);
-        if (option.description) setTooltip(item, option.description);
+        item.toggleClass("is-locked", locked);
+        if (option.description || locked) {
+          setTooltip(item, [option.description, locked ? strings.buttonBlock.taskLockedConfig : undefined].filter(Boolean).join("\n\n"));
+        }
         const input = item.createEl("input", { type: "checkbox" });
         input.checked = option.currentValue === true;
-        input.disabled = disabled;
+        input.disabled = disabled || locked;
         item.createSpan({ cls: "agent-bridge-config-label", text: option.name });
         input.addEventListener("focus", () => this.showConfigDescription(option));
         input.addEventListener("change", () => {
@@ -1026,14 +1031,17 @@ export class AgentBridgeChatView extends ItemView {
       const description = [option.description, selected?.description].filter(Boolean).join("\n\n");
       const item = this.configEl.createDiv({ cls: "agent-bridge-config-item" });
       item.toggleClass("is-pending", pending);
+      item.toggleClass("is-locked", locked);
       if (option.category) item.dataset.category = option.category;
-      if (description) setTooltip(item, description);
+      if (description || locked) {
+        setTooltip(item, [description, locked ? strings.buttonBlock.taskLockedConfig : undefined].filter(Boolean).join("\n\n"));
+      }
       item.createSpan({ cls: "agent-bridge-config-label", text: option.name });
       const select = item.createEl("select", {
         cls: "dropdown agent-bridge-config-select",
         attr: { "aria-label": option.name },
       });
-      select.disabled = disabled;
+      select.disabled = disabled || locked;
       let found = false;
       for (const choice of option.options) {
         if ("groupId" in choice) {

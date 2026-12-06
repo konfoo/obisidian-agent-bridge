@@ -114,6 +114,18 @@ describe("session config options over a real stdio connection", () => {
     }
   });
 
+  it("rejects locked mode options while allowing model changes", async () => {
+    const { controller } = createHarness({ lockedConfig: { categories: ["mode", "collaboration_mode"], configIds: ["collaboration_mode"] } });
+    try {
+      await controller.start();
+      expect((await controller.setConfigOption("mode", "read-only")).ok).toBe(false);
+      expect((await controller.setConfigOption("collaboration_mode", "plan")).ok).toBe(false);
+      expect((await controller.setConfigOption("model", "model-2")).ok).toBe(true);
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it("restores accumulated token usage on resume", async () => {
     const usage: SessionUsage = { total: { totalTokens: 120, inputTokens: 80, outputTokens: 40 } };
     const { controller } = createHarness({ loadUsage: (sessionId) => (sessionId === "s1" ? usage : undefined) });

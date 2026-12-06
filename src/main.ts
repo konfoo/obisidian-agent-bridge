@@ -16,9 +16,11 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { AgentConnection } from "./acp/connection";
 import { expandHome } from "./acp/command";
+import { AgentBridgeApiHost } from "./api/host";
+import type { AgentBridgeApi } from "./api/types";
 import { parseButtonBlockConfig } from "./button-block";
 import { ChatController } from "./chat/controller";
-import { AgentTask, type TaskRequest, type TaskSnapshot } from "./tasks/task";
+import { AgentTask, TASK_LOCKED_CONFIG, type TaskRequest, type TaskSnapshot } from "./tasks/task";
 import { runSelfTest } from "./dev/self-test";
 import { DiagnosticLog } from "./log/diagnostic-log";
 import {
@@ -64,6 +66,8 @@ export default class AgentBridgePlugin extends Plugin {
   override settings: AgentBridgeSettings = DEFAULT_SETTINGS;
   /** Only written when the user enables the diagnostic log. */
   readonly diagnostic: DiagnosticLog;
+  /** Versioned API for other plugins and scripts. */
+  readonly api: AgentBridgeApi;
   /** Tasks started from agent-bridge button blocks. */
   readonly tasks = new Map<string, AgentTask>();
   private readonly pendingTaskLeaves = new WeakMap<WorkspaceLeaf, string>();
@@ -77,11 +81,18 @@ export default class AgentBridgePlugin extends Plugin {
   constructor(app: App, manifest: PluginManifest) {
     super(app, manifest);
     this.diagnostic = new DiagnosticLog(join(this.pluginDirectory(), "diagnostic.log"));
+    this.api = new AgentBridgeApiHost(this);
   }
 
   override async onload(): Promise<void> {
     await this.loadSettings();
     if (this.settings.diagnosticLog) await this.openDiagnostics();
+
+    const globalApi = window as unknown as { agentBridgeApi?: AgentBridgeApi };
+    globalApi.agentBridgeApi = this.api;
+    this.register(() => {
+      if (globalApi.agentBridgeApi === this.api) delete globalApi.agentBridgeApi;
+    });
 
     this.registerView(VIEW_TYPE_AGENT_BRIDGE, (leaf: WorkspaceLeaf) => new AgentBridgeChatView(leaf, this));
     this.registerMarkdownCodeBlockProcessor("agent-bridge", (source, el, ctx) => this.renderButtonBlock(source, el, ctx));
@@ -148,6 +159,7 @@ export default class AgentBridgePlugin extends Plugin {
     restoreSession?: boolean;
     rememberSession?: boolean;
     autoExport?: boolean;
+    lockedConfig?: { categories?: string[]; configIds?: string[] };
   } = {}): ChatController {
     const logging = this.settings.diagnosticLog;
     if (logging && !this.diagnostic.isOpen) void this.openDiagnostics();
@@ -164,10 +176,21 @@ export default class AgentBridgePlugin extends Plugin {
       restoreSessionId,
       onSessionChanged: (sessionId, sessionCwd) => {
         if (options.rememberSession === false) return;
-        this.settings.lastSession = { id: sessionId, cwd: sessionCwd };
+        const state = controller.current.session;
+        if (!state || state.sessionId !== sessionId) return;
+        const hasUserMessage = state.entities.some(
+          (entity) => entity.kind === "message" && entity.type === "user_message",
+        );
+        if (!hasUserMessage) return;
+        this.rememberLastSession(sessionId, sessionCwd);
+      },
+      onRestoreFailed: (sessionId) => {
+        if (this.settings.lastSession?.id !== sessionId) return;
+        this.settings.lastSession = undefined;
         void this.saveData(this.settings);
       },
       loadUsage: (sessionId) => this.settings.sessionUsage?.[sessionId],
+      lockedConfig: options.lockedConfig,
       configOptions: parseKeyValue(this.settings.sessionOptions),
       autoReconnect: {
         enabled: this.settings.autoReconnect,
@@ -189,6 +212,8 @@ export default class AgentBridgePlugin extends Plugin {
           clientInfo,
         ),
       onTurnEnd: () => {
+        const state = controller.current.session;
+        if (state) this.rememberLastSession(state.sessionId, state.cwd ?? cwd);
         this.rememberSessionUsage(controller);
         if (options.autoExport !== false) void this.autoExportTranscript(controller);
       },
@@ -206,6 +231,7 @@ export default class AgentBridgePlugin extends Plugin {
       restoreSession: false,
       rememberSession: false,
       autoExport: false,
+      lockedConfig: TASK_LOCKED_CONFIG,
     });
     const task = new AgentTask(id, request, controller);
     this.tasks.set(id, task);
@@ -343,6 +369,7 @@ export default class AgentBridgePlugin extends Plugin {
             prompt: config.prompt,
             title: config.title ?? config.text,
             workspace: config.workspace,
+            ...(config.config ? { config: config.config } : {}),
             ...(context ? { context } : {}),
           });
           unsubscribe = task.subscribe(() => render());
@@ -512,6 +539,12 @@ export default class AgentBridgePlugin extends Plugin {
     if (state.usage) this.storeSessionUsage(state.sessionId, state.usage);
     await this.saveData(this.settings);
     return path;
+  }
+
+  private rememberLastSession(sessionId: string, cwd: string): void {
+    if (this.settings.lastSession?.id === sessionId && this.settings.lastSession.cwd === cwd) return;
+    this.settings.lastSession = { id: sessionId, cwd };
+    void this.saveData(this.settings);
   }
 
   /** Keeps accumulated token usage across reconnects and plugin reloads. */

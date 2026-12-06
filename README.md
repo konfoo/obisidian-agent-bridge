@@ -71,6 +71,9 @@ prompt: |
   Google Calendar の今日の予定と会議 URL をまとめて、
   Calendar/2026-12-07.md を作成してください。
 workspace: vault
+config:
+  model: gpt-6-luna
+  reasoning_effort: high
 ```
 ````
 
@@ -86,10 +89,38 @@ workspace: vault
 | `title` | 任意 | タスクタブの表示名 |
 | `workspace` | 任意 | `configured`、`vault`、または `{ cwd: /path }` |
 | `context` | 任意 | `hosting` を指定すると、このノートを参照資料として添付 |
+| `config` | 任意 | `model` や `reasoning_effort` など、タスク単位の configOptions |
 
 `context: hosting` は「このノートを要約」「このノートからタスクを抽出」のような用途で使います。プロンプトが自己完結している場合は不要です。
 
+`config` では `mode` と `collaboration_mode` を指定できません。タスクは設定のデフォルト値に固定されます。指定した場合はボタンを描画せずエラーになります。
+
 ボタンは常にタスクを開始します。不正な YAML、`text` や `prompt` の欠落、未対応の `workspace` などは、ボタンを描画せずインラインエラーになります。
+
+## 外部プラグインAPI
+
+他のプラグインやスクリプトからタスクを開始できます。
+
+```ts
+const host = (this.app as unknown as {
+  plugins: { plugins: Record<string, { api?: AgentBridgeApi } | undefined> };
+}).plugins.plugins["agent-bridge"];
+
+const task = await host?.api?.runTask({
+  prompt: "今日の予定ノートを作成してください",
+  title: "予定ノート",
+  workspace: "vault",
+  config: { model: "gpt-6-luna" },
+});
+```
+
+- `plugin.api` と `window.agentBridgeApi` の2経路で公開します
+- 複数タスクを同時に開始できます
+- `task.subscribe()` で進捗、`task.result` で結果を取得します
+- 権限要求・質問はタスクのチャットタブで応答します
+- タスクの `mode` / `collaboration_mode` は設定デフォルトに固定されます
+
+詳細は [docs/API.md](docs/API.md) を参照してください。
 
 ## 履歴の検索
 
@@ -153,6 +184,7 @@ Codex が MCP ツールを実行すると、その呼び出しと結果は ACP �
 src/
   acp/       エージェントへの ACP v2 接続
   session/   受信した更新から会話の状態を組み立てる部分
+  api/       外部プラグイン向けの公開 API
   chat/      会話のコントローラー（送信・追加指示・予約・承認・質問）
   tasks/     コードブロックなどから開始したタスクの管理
   ui/        会話画面、設定画面、ダイアログ
@@ -170,6 +202,7 @@ src/
 - 同じセッションの再エクスポートは既存ノートを更新します。設定のフォルダーやファイル名を変えても、既存セッションの保存先は変わりません。
 - ノート内のタスクボタンは、コードブロックの `prompt` をそのまま実行します。共有ノートなどでは、内容を確認してから押してください。
 - タスク用のチャットタブを閉じると、そのタスクはキャンセル扱いになります。
+- タスクでは `mode` と `collaboration_mode` を変更できません。設定のデフォルト値が使われます。
 - ノート参照は `[[folder/Note]]` に正規化して書き出します。直接添付した画像は `![[path]]` として書き出します。
 - ノート内の画像は深さ1だけ収集します。画像は合計10枚・base64後16MBまでで、超えた分は省略して通知します。
 - 添付できる画像は PNG / JPEG / GIF / WebP です。GIF は先頭フレームを PNG 化します。

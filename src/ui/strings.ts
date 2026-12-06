@@ -111,6 +111,7 @@ export const strings = {
     actionRequired: "確認が必要です",
     openTask: "タスクを開く",
     taskFallback: "タスク",
+    taskLockedConfig: "この設定はタスクでは変更できません。",
   },
   skills: {
     menu: "スキル",

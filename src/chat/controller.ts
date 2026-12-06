@@ -161,6 +161,13 @@ export interface ChatControllerOptions {
   restoreSessionId?: string;
   /** Called whenever the active session changes, so the caller can remember it. */
   onSessionChanged?: (sessionId: string, cwd: string) => void;
+  /** Called when the remembered session could not be restored on startup. */
+  onRestoreFailed?: (sessionId: string) => void;
+  /** Config options this conversation may never change. */
+  lockedConfig?: {
+    categories?: string[];
+    configIds?: string[];
+  };
   /** Loads accumulated usage for a session after resume/reconnect. */
   loadUsage?: (sessionId: string) => SessionUsage | undefined;
   /** Called after foreground work ends and the conversation becomes idle. */
@@ -371,6 +378,16 @@ export class ChatController {
 
     const option = session.configOptions.find((candidate) => candidate.configId === configId);
     if (!option) return { ok: false, error: `設定 ${configId} はありません。` };
+    const locked = this.options.lockedConfig;
+    if (
+      locked
+      && (
+        (option.category !== undefined && locked.categories?.includes(option.category))
+        || locked.configIds?.includes(option.configId)
+      )
+    ) {
+      return { ok: false, error: "この設定はタスクでは変更できません。" };
+    }
     const type = option.type === "boolean" ? "boolean" : option.type === "select" ? "id" : undefined;
     if (!type) return { ok: false, error: "この設定は変更できません。" };
     if (type === "boolean" ? typeof value !== "boolean" : typeof value !== "string") {
@@ -476,7 +493,7 @@ export class ChatController {
   }
 
   /** Connects to the agent and opens a session. Safe to call once per controller. */
-  async start(): Promise<void> {
+  async start(options: { restore?: boolean } = {}): Promise<void> {
     if (this.agent || this.disposed) return;
     const agent = this.options.createAgent(this.handlers());
     this.agent = agent;
@@ -509,14 +526,15 @@ export class ChatController {
       })
       .catch(() => undefined);
 
-    if (this.options.restoreSessionId && info.supportsResume) {
-      const restored = await this.resumeInto(this.options.restoreSessionId, this.options.cwd, undefined);
+    const restoreSessionId = options.restore === false ? undefined : this.options.restoreSessionId;
+    if (restoreSessionId && info.supportsResume) {
+      const restored = await this.resumeInto(restoreSessionId, this.options.cwd, undefined);
       if (restored) {
-        this.options.onSessionChanged?.(this.options.restoreSessionId, this.options.cwd);
+        this.options.onSessionChanged?.(restoreSessionId, this.options.cwd);
         return;
       }
+      this.options.onRestoreFailed?.(restoreSessionId);
       await this.openSession();
-      this.patch({ detail: "前回の会話を復元できなかったため、新しい会話を開始しました。" });
       return;
     }
     await this.openSession();
@@ -579,7 +597,10 @@ export class ChatController {
     if (!this.agent || this.snapshot.phase === "error") {
       this.agent?.dispose();
       this.agent = undefined;
-      await this.start();
+      await this.start({ restore: false });
+      return;
+    }
+    if (this.snapshot.phase === "connecting" || this.snapshot.phase === "restoring" || this.snapshot.phase === "reconnecting") {
       return;
     }
     this.rejectPending();
