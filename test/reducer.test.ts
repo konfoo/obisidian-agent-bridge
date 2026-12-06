@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applySessionUpdate } from "../src/session/reducer";
-import { createSessionState, entityKey, forkCursorBefore, slashCommandsOf, textOf } from "../src/session/state";
+import { createSessionState, entityKey, forkCursorBefore, skillEntriesOf, skillLabel, slashCommandsOf, textOf } from "../src/session/state";
 
 const chunk = (sessionUpdate: string, rest: Record<string, unknown>) => ({ sessionUpdate, ...rest });
 
@@ -118,5 +118,18 @@ describe("slash commands", () => {
 
     state = applySessionUpdate(state, chunk("available_commands_update", { availableCommands: [] }));
     expect(state.commands).toEqual([]);
+  });
+});
+
+describe("skills", () => {
+  it("finds skill entries and keeps Codex's $-prefixed commands as skills", () => {
+    const state = createSessionState("s1");
+    state.commands = [
+      { type: "command", name: "plan", description: "Plan" },
+      { type: "skill", name: "review", description: "Review" },
+      { type: "command", name: "$legacy", description: "Legacy skill" },
+    ];
+    expect(skillEntriesOf(state).map(skillLabel)).toEqual(["$review", "$legacy"]);
+    expect(skillLabel({ type: "skill", name: "$odd", description: "Odd" })).toBe("$odd");
   });
 });

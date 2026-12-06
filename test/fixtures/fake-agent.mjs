@@ -53,7 +53,7 @@ const recordMessage = (message) => {
 
 app.onRequest(acp.methods.agent.initialize, () => ({
   protocolVersion: args.has("--v1") ? 1 : acp.PROTOCOL_VERSION,
-  capabilities: { session: { prompt: { embeddedContext: {} }, mcp: { acp: {} }, delete: {}, fork: {} } },
+  capabilities: { session: { prompt: { embeddedContext: {}, skill: { inline: {} } }, mcp: { acp: {} }, delete: {}, fork: {} } },
   info: { name: "fake-agent", version: "0.0.1" },
   ...(supportsSteering ? { _meta: { steering: { supported: true } } } : {}),
 }));
@@ -161,7 +161,8 @@ app.onRequest(acp.methods.agent.session.close, () => ({}));
 app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
   const { sessionId, prompt, idempotencyKey } = ctx.params;
   const message = text(prompt);
-  log(`prompt: ${message} key=${idempotencyKey ?? "-"}`);
+  const skillNames = (prompt ?? []).flatMap((block) => block.type === "skill" && typeof block.name === "string" ? [block.name] : []);
+  log(`prompt: ${message} skills=${skillNames.join(",") || "-"} key=${idempotencyKey ?? "-"}`);
   currentSession = sessionId;
 
   // A retry of an already inserted submission must not insert it again.
@@ -240,6 +241,8 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
       send(ctx.client, childId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
     }
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "spawned" } });
+  } else if (skillNames.length > 0) {
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `skills:${skillNames.join(",")}` } });
   } else if (message === "commands") {
     update({
       sessionUpdate: "available_commands_update",

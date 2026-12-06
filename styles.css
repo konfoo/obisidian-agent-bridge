@@ -809,3 +809,43 @@
   font-size: var(--font-ui-smaller);
   white-space: normal;
 }
+
+/* Commands and skills in messages and the composer */
+
+.agent-bridge-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-2-2);
+  padding: 0 var(--size-4-3) var(--size-2-2);
+}
+
+.agent-bridge-skills:empty {
+  display: none;
+}
+
+.agent-bridge-chip.is-skill {
+  border: 1px solid var(--background-modifier-border);
+}
+
+.agent-bridge-command-token,
+.agent-bridge-skill-token {
+  display: inline-block;
+  margin-right: var(--size-2-1);
+  padding: 0 var(--size-2-2);
+  border-radius: var(--radius-s);
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.agent-bridge-command-token {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.agent-bridge-skill-token {
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-accent);
+}

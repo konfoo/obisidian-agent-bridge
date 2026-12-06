@@ -91,6 +91,24 @@ export function slashCommandsOf(state: SessionState | undefined): SlashCommand[]
   );
 }
 
+/**
+ * Entries the `$` menu can use. Agents with the skills capability send
+ * `type: "skill"`; Codex currently sends `$name` commands instead.
+ */
+export function skillEntriesOf(state: SessionState | undefined): SlashCommand[] {
+  return (state?.commands ?? []).filter(
+    (command) =>
+      command.name.length > 0
+      && !/\s/.test(command.name)
+      && (command.type === "skill" || (command.type === "command" && command.name.startsWith("$"))),
+  );
+}
+
+/** The `$name` form shown for a skill entry. */
+export function skillLabel(command: SlashCommand): string {
+  return command.name.startsWith("$") ? command.name : `$${command.name}`;
+}
+
 /** A position in the session where the agent allows `session/fork`. */
 export interface SessionCursor {
   cursorId: string;
@@ -176,6 +194,10 @@ export function textOf(content: ContentBlock[] | undefined): string {
     else if (block.type === "audio") parts.push("[audio]");
     else if (block.type === "resource_link") parts.push(`[添付: ${resourceLabel(String(block.uri ?? ""))}]`);
     else if (block.type === "resource") parts.push(`[添付: ${resourceLabel(String((block.resource as { uri?: string })?.uri ?? ""))}]`);
+    else if (block.type === "skill") {
+      const name = typeof block.name === "string" ? block.name : "";
+      parts.push(name ? (name.startsWith("$") ? name : `$${name}`) : "[skill]");
+    }
     else if (block.type === "diff") parts.push("[diff]");
     else parts.push(`[${block.type}]`);
   }

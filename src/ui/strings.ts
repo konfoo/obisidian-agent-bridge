@@ -83,6 +83,12 @@ export const strings = {
     failed: "コピーできませんでした",
     empty: "コピーする内容がありません",
   },
+  skills: {
+    menu: "スキル",
+    remove: "スキルを外す",
+    unsupported: "このエージェントはスキルの指定に対応していません。",
+    singleOnly: "このエージェントは1つのスキルだけ指定できます。",
+  },
   subagents: {
     heading: (count: number): string => `サブエージェント（${count}）`,
     running: "実行中",

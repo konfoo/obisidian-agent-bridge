@@ -11,6 +11,8 @@ import {
   type ContentBlock,
   entityKey,
   forkCursorBefore,
+  skillEntriesOf,
+  skillLabel,
   slashCommandsOf,
   textOf,
   type SessionEntity,
@@ -113,7 +115,12 @@ export class AgentBridgeChatView extends ItemView {
   private mentionOpen = false;
   private commandMenuSignature = "";
   private commandMenuIndex = 0;
+  private commandMenuMode: "command" | "skill" = "command";
   private visibleCommands: SlashCommand[] = [];
+  private skillTrigger?: { start: number };
+  private selectedSkills: SlashCommand[] = [];
+  private lastSessionId?: string;
+  private commandsSignature = "";
   private attachments: Attachment[] = [];
   private stickToBottom = true;
   /** Tool calls whose App should be shown, keyed by tool call id. */
@@ -137,6 +144,7 @@ export class AgentBridgeChatView extends ItemView {
   private permissionEl!: HTMLElement;
   private inputsEl!: HTMLElement;
   private attachmentEl!: HTMLElement;
+  private skillEl!: HTMLElement;
   private commandMenuEl!: HTMLElement;
   private inputEl!: HTMLTextAreaElement;
   private sendButton!: HTMLButtonElement;
@@ -318,6 +326,7 @@ export class AgentBridgeChatView extends ItemView {
     this.inputsEl = this.rootEl.createDiv({ cls: "agent-bridge-inputs" });
 
     const composer = this.rootEl.createDiv({ cls: "agent-bridge-composer" });
+    this.skillEl = composer.createDiv({ cls: "agent-bridge-skills" });
     this.attachmentEl = composer.createDiv({ cls: "agent-bridge-attachments" });
     this.commandMenuEl = composer.createDiv({
       cls: "agent-bridge-command-menu",
@@ -340,7 +349,10 @@ export class AgentBridgeChatView extends ItemView {
     this.registerDomEvent(this.inputEl, "keydown", (event) => this.onKeydown(event));
     this.registerDomEvent(this.inputEl, "input", () => this.onInput());
     this.registerDomEvent(this.inputEl, "blur", () => {
-      this.contentEl.win.setTimeout(() => this.hideCommandMenu(), 120);
+      this.contentEl.win.setTimeout(() => {
+        this.skillTrigger = undefined;
+        this.hideCommandMenu();
+      }, 120);
     });
     this.registerDomEvent(this.scrollerEl, "scroll", () => {
       this.stickToBottom = this.scrollerEl.scrollHeight - this.scrollerEl.scrollTop - this.scrollerEl.clientHeight < 80;
@@ -368,6 +380,21 @@ export class AgentBridgeChatView extends ItemView {
   }
 
   private render(snapshot: ChatSnapshot): void {
+    const sessionId = snapshot.session?.sessionId;
+    if (sessionId !== this.lastSessionId) {
+      this.lastSessionId = sessionId;
+      this.selectedSkills = [];
+      this.skillTrigger = undefined;
+      this.hideCommandMenu();
+      this.renderSkills();
+    }
+    if (!snapshot.skillSupported && this.selectedSkills.length > 0) {
+      this.selectedSkills = [];
+      this.renderSkills();
+    } else if (!snapshot.skillInline && this.selectedSkills.length > 1) {
+      this.selectedSkills = this.selectedSkills.slice(0, 1);
+      this.renderSkills();
+    }
     this.renderStatus(snapshot);
     this.renderBanners(snapshot);
     this.renderPreviousSessions(snapshot);
@@ -377,6 +404,7 @@ export class AgentBridgeChatView extends ItemView {
     this.renderInputs(snapshot);
     this.renderComposer(snapshot);
     this.updateCommandMenu();
+    this.renderSkills();
     this.renderAttachments();
     if (this.stickToBottom) this.scrollerEl.scrollTop = this.scrollerEl.scrollHeight;
   }
@@ -595,6 +623,9 @@ export class AgentBridgeChatView extends ItemView {
       }
     }
 
+    const commandsSignature = (snapshot.session?.commands ?? []).map((command) => `${command.type}:${command.name}`).join("|");
+    const commandsChanged = commandsSignature !== this.commandsSignature;
+    this.commandsSignature = commandsSignature;
     const settled = !snapshot.session || snapshot.session.foreground === "idle";
     const renderMarkdown = settled && !this.markdownSettled;
     let previous: HTMLElement | null = null;
@@ -612,7 +643,8 @@ export class AgentBridgeChatView extends ItemView {
       }
       const needsMarkdown = renderMarkdown && entity.kind === "message" && (entity.type === "agent_message" || entity.type === "session_message");
       const forkable = this.forkCursorFor(snapshot, entity) !== undefined;
-      if (el.dataset.rev !== String(entity.rev) || needsMarkdown || el.dataset.forkable !== String(forkable)) {
+      const commandRefresh = commandsChanged && entity.kind === "message" && entity.type === "user_message";
+      if (el.dataset.rev !== String(entity.rev) || needsMarkdown || el.dataset.forkable !== String(forkable) || commandRefresh) {
         this.renderEntity(el, entity, snapshot);
         el.dataset.rev = String(entity.rev);
         el.dataset.forkable = String(forkable);
@@ -645,7 +677,10 @@ export class AgentBridgeChatView extends ItemView {
       return;
     }
     const body = el.createDiv({ cls: "agent-bridge-message-body" });
-    if (entity.type === "agent_message" && snapshot.session?.foreground === "idle") {
+    if (entity.type === "user_message") {
+      body.addClass("agent-bridge-plain");
+      this.renderUserContent(body, entity, snapshot);
+    } else if (entity.type === "agent_message" && snapshot.session?.foreground === "idle") {
       // Rendered by Obsidian, which sanitizes the agent's Markdown.
       const component = new Component();
       component.load();
@@ -730,6 +765,61 @@ export class AgentBridgeChatView extends ItemView {
       if (entity.kind === "message" && entity.type === "user_message") return entity.id === messageId;
     }
     return false;
+  }
+
+  /** User messages keep commands and skills visually distinct from their text. */
+  private renderUserContent(
+    body: HTMLElement,
+    entity: Extract<SessionEntity, { kind: "message" }>,
+    snapshot: ChatSnapshot,
+  ): void {
+    const commands = new Map((snapshot.session?.commands ?? []).map((command) => [command.name, command]));
+    let firstBlock = true;
+    for (const block of entity.content) {
+      if (block.type === "skill") {
+        const name = typeof (block as unknown as { name?: unknown }).name === "string"
+          ? String((block as unknown as { name: string }).name)
+          : "";
+        if (name) {
+          const label = name.startsWith("$") ? name : `$${name}`;
+          this.renderSkillToken(body, label, commands.get(name)?.description);
+        }
+        firstBlock = false;
+        continue;
+      }
+      if (block.type === "text") {
+        const text = block.text ?? "";
+        if (firstBlock && text.startsWith("/")) {
+          const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text);
+          const name = match?.[1];
+          const command = name ? commands.get(name) : undefined;
+          if (match && name && command) {
+            if (name.startsWith("$")) this.renderSkillToken(body, name, command.description);
+            else this.renderCommandToken(body, `/${name}`, command.description);
+            const args = match[2] ?? "";
+            if (args) body.createSpan({ cls: "agent-bridge-message-text", text: ` ${args}` });
+            firstBlock = false;
+            continue;
+          }
+        }
+        if (text) body.createSpan({ cls: "agent-bridge-message-text", text });
+        firstBlock = false;
+        continue;
+      }
+      const fallback = textOf([block]);
+      if (fallback) body.createSpan({ cls: "agent-bridge-message-text", text: fallback });
+      firstBlock = false;
+    }
+  }
+
+  private renderCommandToken(container: HTMLElement, label: string, description?: string): void {
+    const token = container.createSpan({ cls: "agent-bridge-command-token", text: label });
+    if (description) setTooltip(token, description);
+  }
+
+  private renderSkillToken(container: HTMLElement, label: string, description?: string): void {
+    const token = container.createSpan({ cls: "agent-bridge-skill-token", text: label });
+    if (description) setTooltip(token, description);
   }
 
   private renderToolCall(el: HTMLElement, entity: Extract<SessionEntity, { kind: "tool_call" }>, snapshot: ChatSnapshot): void {
@@ -954,6 +1044,35 @@ export class AgentBridgeChatView extends ItemView {
     this.inputEl.disabled = !ready && snapshot.phase !== "connecting";
   }
 
+  private renderSkills(): void {
+    this.skillEl.empty();
+    for (const skill of this.selectedSkills) {
+      const chip = this.skillEl.createDiv({ cls: "agent-bridge-chip is-skill" });
+      chip.createSpan({ cls: "agent-bridge-chip-label", text: skillLabel(skill) });
+      if (skill.description) setTooltip(chip, skill.description);
+      const remove = chip.createEl("button", { cls: "agent-bridge-chip-remove", attr: { "aria-label": strings.skills.remove } });
+      setIcon(remove, "x");
+      remove.addEventListener("click", () => {
+        this.selectedSkills = this.selectedSkills.filter((candidate) => candidate.name !== skill.name);
+        this.renderSkills();
+      });
+    }
+  }
+
+  private addSkill(skill: SlashCommand): void {
+    if (!this.controller?.current.skillSupported) {
+      new Notice(strings.skills.unsupported);
+      return;
+    }
+    if (this.selectedSkills.some((candidate) => candidate.name === skill.name)) return;
+    if (!this.controller.current.skillInline && this.selectedSkills.length > 0) {
+      new Notice(strings.skills.singleOnly);
+      return;
+    }
+    this.selectedSkills = [...this.selectedSkills, skill];
+    this.renderSkills();
+  }
+
   private renderAttachments(): void {
     this.attachmentEl.empty();
     for (const attachment of this.attachments) {
@@ -973,14 +1092,20 @@ export class AgentBridgeChatView extends ItemView {
     if (!controller) return;
     const text = this.inputEl.value;
     const attachments = this.attachments.map((attachment) => attachment.block);
-    if (!text.trim() && attachments.length === 0) return;
+    const skills = this.selectedSkills;
+    const skillBlocks = skills.map((skill) => ({ type: "skill", name: skill.name } as ContentBlock));
+    if (!text.trim() && attachments.length === 0 && skillBlocks.length === 0) return;
     this.inputEl.value = "";
     this.hideCommandMenu();
+    this.skillTrigger = undefined;
     this.resizeInput();
     this.attachments = [];
+    this.selectedSkills = [];
     this.renderAttachments();
+    this.renderSkills();
     this.stickToBottom = true;
-    await controller.send(text, attachments, { queue });
+    const label = text.trim() ? undefined : skills.map((skill) => skillLabel(skill)).join(" ");
+    await controller.send(text, [...skillBlocks, ...attachments], { queue, ...(label ? { label } : {}) });
   }
 
   private async attachActiveNote(): Promise<void> {
@@ -1008,12 +1133,29 @@ export class AgentBridgeChatView extends ItemView {
 
   private onInput(): void {
     this.resizeInput();
+    this.updateSkillTrigger();
     this.updateCommandMenu();
-    if (this.mentionOpen) return;
+    if (this.mentionOpen || this.skillTrigger) return;
     const position = this.inputEl.selectionStart ?? this.inputEl.value.length;
     if (position !== this.inputEl.selectionEnd) return;
     if (position <= 0 || this.inputEl.value[position - 1] !== "@") return;
     this.openFileMention(position - 1, position);
+  }
+
+  private updateSkillTrigger(): void {
+    const value = this.inputEl.value;
+    const position = this.inputEl.selectionStart ?? value.length;
+    if (this.skillTrigger) {
+      const segment = value.slice(this.skillTrigger.start, position);
+      if (position <= this.skillTrigger.start || position !== this.inputEl.selectionEnd || !segment.startsWith("$") || /\s/.test(segment)) {
+        this.skillTrigger = undefined;
+      }
+      return;
+    }
+    if (position !== this.inputEl.selectionEnd || position === 0 || value[position - 1] !== "$") return;
+    const before = position >= 2 ? value[position - 2] : "";
+    if (before && !/\s/.test(before)) return;
+    this.skillTrigger = { start: position - 1 };
   }
 
   private openFileMention(start: number, end: number): void {
@@ -1082,11 +1224,12 @@ export class AgentBridgeChatView extends ItemView {
       if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
         event.preventDefault();
         const command = this.visibleCommands[this.commandMenuIndex];
-        if (command) this.chooseCommand(command);
+        if (command) this.chooseEntry(command);
         return;
       }
       if (event.key === "Escape") {
         event.preventDefault();
+        this.skillTrigger = undefined;
         this.hideCommandMenu();
         return;
       }
@@ -1103,21 +1246,41 @@ export class AgentBridgeChatView extends ItemView {
     return match ? match[1] ?? "" : undefined;
   }
 
+  private skillQuery(): string | undefined {
+    if (!this.skillTrigger) return undefined;
+    const position = this.inputEl.selectionStart ?? this.inputEl.value.length;
+    const segment = this.inputEl.value.slice(this.skillTrigger.start, position);
+    if (!segment.startsWith("$") || /\s/.test(segment)) return undefined;
+    return segment.slice(1);
+  }
+
   private updateCommandMenu(): void {
     const state = this.controller?.current.session;
-    const query = this.commandQuery();
-    const commands = query === undefined || !state
-      ? []
-      : slashCommandsOf(state)
-          .filter((command) => command.name.toLowerCase().startsWith(query.toLowerCase()))
-          .slice(0, 8);
+    const commandQuery = this.commandQuery();
+    const skillQuery = this.skillQuery();
+    const mode = commandQuery !== undefined ? "command" : skillQuery !== undefined ? "skill" : undefined;
+    if (!state || mode === undefined) {
+      this.hideCommandMenu();
+      return;
+    }
+    const query = (mode === "command" ? commandQuery : skillQuery) ?? "";
+    const source = mode === "command"
+      ? slashCommandsOf(state)
+      : skillEntriesOf(state).filter((command) => command.type === "command" || this.controller?.current.skillSupported);
+    const searchName = (command: SlashCommand) =>
+      mode === "skill" && command.name.startsWith("$") ? command.name.slice(1) : command.name;
+    const commands = source
+      .filter((command) => searchName(command).toLowerCase().startsWith(query.toLowerCase()))
+      .slice(0, 8);
     if (commands.length === 0) {
       this.hideCommandMenu();
       return;
     }
+    this.commandMenuMode = mode;
+    this.commandMenuEl.setAttr("aria-label", mode === "skill" ? strings.skills.menu : strings.input.commandMenu);
     this.visibleCommands = commands;
     if (this.commandMenuIndex >= commands.length) this.commandMenuIndex = 0;
-    const signature = `${query}|${commands.map((command) => command.name).join(",")}|${this.commandMenuIndex}`;
+    const signature = `${mode}|${query}|${commands.map((command) => command.name).join(",")}|${this.commandMenuIndex}`;
     if (signature === this.commandMenuSignature) return;
     this.commandMenuSignature = signature;
     this.commandMenuEl.empty();
@@ -1128,14 +1291,17 @@ export class AgentBridgeChatView extends ItemView {
         attr: { role: "option", "aria-selected": String(selected) },
       });
       const head = item.createDiv({ cls: "agent-bridge-command-head" });
-      head.createSpan({ cls: "agent-bridge-command-name", text: `/${command.name}` });
+      head.createSpan({
+        cls: "agent-bridge-command-name",
+        text: mode === "skill" ? skillLabel(command) : `/${command.name}`,
+      });
       if (command.input?.hint) {
         head.createSpan({ cls: "agent-bridge-command-hint", text: command.input.hint });
       }
       item.createDiv({ cls: "agent-bridge-command-description", text: command.description });
       item.addEventListener("mousedown", (event) => {
         event.preventDefault();
-        this.chooseCommand(command);
+        this.chooseEntry(command);
       });
     });
     this.commandMenuEl.addClass("is-visible");
@@ -1149,9 +1315,53 @@ export class AgentBridgeChatView extends ItemView {
     this.visibleCommands = [];
   }
 
+  private chooseEntry(command: SlashCommand): void {
+    if (this.commandMenuMode === "skill") this.chooseSkill(command);
+    else this.chooseCommand(command);
+  }
+
+  private chooseSkill(command: SlashCommand): void {
+    if (command.type === "command") {
+      this.insertSkillCommand(command);
+      return;
+    }
+    this.addSkill(command);
+    this.removeSkillTriggerText();
+    this.hideCommandMenu();
+    this.inputEl.focus();
+  }
+
+  private insertSkillCommand(command: SlashCommand): void {
+    const start = this.skillTrigger?.start ?? 0;
+    const end = this.inputEl.selectionStart ?? this.inputEl.value.length;
+    const value = this.inputEl.value;
+    const rest = `${value.slice(0, start)}${value.slice(end)}`.trim();
+    this.skillTrigger = undefined;
+    this.inputEl.value = `/${command.name}${rest ? ` ${rest}` : " "}`;
+    this.hideCommandMenu();
+    this.inputEl.focus();
+    const position = this.inputEl.value.length;
+    this.inputEl.setSelectionRange(position, position);
+    this.resizeInput();
+  }
+
+  private removeSkillTriggerText(): void {
+    const trigger = this.skillTrigger;
+    this.skillTrigger = undefined;
+    if (!trigger) return;
+    const position = this.inputEl.selectionStart ?? this.inputEl.value.length;
+    const value = this.inputEl.value;
+    if (position > trigger.start && value.slice(trigger.start, position).startsWith("$")) {
+      this.inputEl.value = value.slice(0, trigger.start) + value.slice(position);
+      this.inputEl.setSelectionRange(trigger.start, trigger.start);
+      this.resizeInput();
+    }
+  }
+
   private chooseCommand(command: SlashCommand): void {
     const rest = /^\/[^\s]*\s*([\s\S]*)$/.exec(this.inputEl.value)?.[1] ?? "";
     this.inputEl.value = `/${command.name} ${rest}`;
+    this.skillTrigger = undefined;
     this.hideCommandMenu();
     this.inputEl.focus();
     const position = command.name.length + 2;

@@ -60,6 +60,10 @@ export interface InitializeInfo {
   steeringSupported: boolean;
   /** Prompts may embed resources such as attached notes. */
   embeddedContext: boolean;
+  /** The agent accepts structured `skill` content blocks. */
+  skillSupported: boolean;
+  /** Skill blocks may appear anywhere and more than once in a prompt. */
+  skillInline: boolean;
   /** The agent accepts MCP servers over the ACP connection. */
   mcpOverAcp: boolean;
   /** The agent advertises session methods, so an existing session can be resumed. */
@@ -281,7 +285,7 @@ export class AgentConnection implements AgentApi {
     this.connection = this.app.connect(acp.ndJsonStream(toAgent, fromAgent));
     const result = await this.agent.request(acp.methods.agent.initialize, {
       protocolVersion: acp.PROTOCOL_VERSION,
-      capabilities: { elicitation: { form: {} } },
+      capabilities: { elicitation: { form: {} }, session: { commands: { skill: {} } } },
       info: { name: this.clientInfo.name, version: this.clientInfo.version },
     });
 
@@ -293,6 +297,7 @@ export class AgentConnection implements AgentApi {
     const capabilities = (result.capabilities ?? {}) as Raw;
     const session = (capabilities.session ?? {}) as Raw;
     const prompt = (session.prompt ?? {}) as Raw;
+    const skill = (prompt.skill ?? {}) as Raw;
     const mcp = (session.mcp ?? {}) as Raw;
     const meta = (result._meta ?? {}) as Raw;
     const steering = (meta.steering ?? {}) as Raw;
@@ -306,6 +311,8 @@ export class AgentConnection implements AgentApi {
       authMethods: authMethods.map((method) => String((method as Raw).id ?? (method as Raw).name ?? "method")),
       steeringSupported: steering.supported === true,
       embeddedContext: prompt.embeddedContext !== undefined && prompt.embeddedContext !== null,
+      skillSupported: prompt.skill !== undefined && prompt.skill !== null,
+      skillInline: skill.inline !== undefined && skill.inline !== null,
       mcpOverAcp: mcp.acp !== undefined && mcp.acp !== null,
       // `capabilities.session` present means the baseline session methods, including resume and list.
       supportsResume: capabilities.session !== undefined && capabilities.session !== null,

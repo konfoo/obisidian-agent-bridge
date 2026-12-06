@@ -70,6 +70,20 @@ describe("transcript markdown", () => {
     expect(markdown.trimEnd().endsWith("## アシスタント\n\ndone")).toBe(true);
   });
 
+
+  it("keeps a skill reference when copying a turn", () => {
+    const skillUser: SessionEntity = {
+      kind: "message",
+      type: "user_message",
+      id: "u1",
+      content: [{ type: "skill", name: "hf-cli" }, { type: "text", text: "list models" }],
+      rev: 1,
+    };
+    const state = stateWith([skillUser, agent("a1", "done")]);
+    expect(turnMarkdown(state, "u1")).toContain("## ユーザー\n\n$hf-cli");
+    expect(turnMarkdown(state, "u1")).toContain("list models");
+  });
+
   it("includes a patch from a diff tool call", () => {
     const state = stateWith([
       user("u1", "edit"),

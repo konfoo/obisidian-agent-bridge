@@ -85,6 +85,10 @@ export interface ChatSnapshot {
   agent?: { name: string; version?: string };
   steeringSupported: boolean;
   embeddedContext: boolean;
+  /** The agent accepts structured `skill` content blocks. */
+  skillSupported: boolean;
+  /** Skill blocks may appear anywhere and more than once in a prompt. */
+  skillInline: boolean;
   /** The agent can resume an existing session after a reconnect. */
   supportsResume: boolean;
   /** The agent can list its sessions. */
@@ -165,6 +169,8 @@ export class ChatController {
     phase: "idle",
     steeringSupported: false,
     embeddedContext: false,
+    skillSupported: false,
+    skillInline: false,
     supportsResume: false,
     supportsSessionList: false,
     supportsDelete: false,
@@ -265,6 +271,8 @@ export class ChatController {
         agent: { name: info.agentName, version: info.agentVersion },
         steeringSupported: info.steeringSupported,
         embeddedContext: info.embeddedContext,
+        skillSupported: info.skillSupported,
+        skillInline: info.skillInline,
         supportsResume: info.supportsResume,
         supportsSessionList: info.supportsSessionList,
         supportsDelete: info.supportsDelete,
@@ -434,6 +442,8 @@ export class ChatController {
         agent: { name: info.agentName, version: info.agentVersion },
         steeringSupported: info.steeringSupported,
         embeddedContext: info.embeddedContext,
+        skillSupported: info.skillSupported,
+        skillInline: info.skillInline,
         supportsResume: info.supportsResume,
         supportsSessionList: info.supportsSessionList,
         supportsDelete: info.supportsDelete,
@@ -468,12 +478,16 @@ export class ChatController {
    * Sends user input. While foreground work is active the input is handed to the
    * running turn (steering); with `queue` it is held here until the agent is idle.
    */
-  async send(text: string, attachments: ContentBlock[] = [], options: { queue?: boolean } = {}): Promise<void> {
+  async send(
+    text: string,
+    attachments: ContentBlock[] = [],
+    options: { queue?: boolean; label?: string } = {},
+  ): Promise<void> {
     const content = text.trim();
     if (!content && attachments.length === 0) return;
     const input: PendingInput = {
       localId: this.newId(),
-      label: content || "添付",
+      label: options.label ?? (content || "添付"),
       blocks: [...attachments, ...(content ? [{ type: "text", text: content } as ContentBlock] : [])],
       state: options.queue ? "queued" : "sending",
       via: options.queue ? "queue" : "prompt",

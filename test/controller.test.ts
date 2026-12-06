@@ -71,6 +71,8 @@ describe("chat controller over a real stdio connection", () => {
       expect(ready.agent?.name).toBe("fake-agent");
       expect(ready.steeringSupported).toBe(true);
       expect(ready.embeddedContext).toBe(true);
+      expect(ready.skillSupported).toBe(true);
+      expect(ready.skillInline).toBe(true);
       expect(ready.session?.sessionId).toBe("s1");
       await waitFor(() => controller.current.authState, (value) => value === "authenticated");
 
@@ -84,6 +86,10 @@ describe("chat controller over a real stdio connection", () => {
       // Once the message is in the transcript, the receipt chip is no longer needed.
       expect(snapshot.inputs).toEqual([]);
       expect(statuses).toEqual(["connecting", "ready"]);
+      const initialize = sent.find((message) => (message as { method?: string }).method === "initialize") as
+        | { params?: { capabilities?: { session?: { commands?: { skill?: unknown } } } } }
+        | undefined;
+      expect(initialize?.params?.capabilities?.session?.commands?.skill).toEqual({});
       expect(sent.some((message) => (message as { method?: string }).method === "initialize")).toBe(true);
       expect(received.some((message) => (message as { method?: string }).method === "session/update")).toBe(true);
     } finally {
@@ -198,6 +204,19 @@ describe("chat controller over a real stdio connection", () => {
       await controller.send("commands");
       const snapshot = await waitFor(() => controller.current, isIdle);
       expect(snapshot.session?.commands.map((command) => command.name)).toEqual(["test", "status"]);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+
+  it("sends structured skill blocks and labels a skill-only input", async () => {
+    const { controller } = createHarness();
+    try {
+      await controller.start();
+      await controller.send("", [{ type: "skill", name: "review" }], { label: "$review" });
+      const snapshot = await waitFor(() => controller.current, (value) => isIdle(value) && agentText(value) === "skills:review");
+      expect(snapshot.inputs).toEqual([]);
     } finally {
       controller.dispose();
     }
