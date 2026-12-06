@@ -13,7 +13,7 @@ import {
   type AgentBridgeSettings,
 } from "./settings";
 import { parseKeyValue, parseLines } from "./settings-parsers";
-import { textOf, type SessionState } from "./session/state";
+import { textOf, type SessionState, type SessionUsage } from "./session/state";
 import { type MomentLike, resolveExportDestination } from "./export-template";
 import { sessionToMarkdown, type TranscriptMeta } from "./ui/transcript";
 import { noteLinkPath, replaceWikiLinks } from "./wiki/links";
@@ -37,6 +37,12 @@ function withNumericSuffix(path: string, suffix: number): string {
   const dot = path.lastIndexOf(".");
   if (dot <= slash) return `${path} ${suffix}`;
   return `${path.slice(0, dot)} ${suffix}${path.slice(dot)}`;
+}
+
+/** Vault folder containing `path`, or an empty string for a root-level file. */
+function folderOf(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash > 0 ? path.slice(0, slash) : "";
 }
 
 export default class AgentBridgePlugin extends Plugin {
@@ -125,6 +131,7 @@ export default class AgentBridgePlugin extends Plugin {
         this.settings.lastSession = { id: sessionId, cwd: sessionCwd };
         void this.saveData(this.settings);
       },
+      loadUsage: (sessionId) => this.settings.sessionUsage?.[sessionId],
       configOptions: parseKeyValue(this.settings.sessionOptions),
       autoReconnect: {
         enabled: this.settings.autoReconnect,
@@ -145,7 +152,10 @@ export default class AgentBridgePlugin extends Plugin {
           },
           clientInfo,
         ),
-      onTurnEnd: () => void this.autoExportTranscript(controller),
+      onTurnEnd: () => {
+        this.rememberSessionUsage(controller);
+        void this.autoExportTranscript(controller);
+      },
       onDispose: () => this.controllers.delete(controller),
     });
     this.controllers.add(controller);
@@ -177,57 +187,79 @@ export default class AgentBridgePlugin extends Plugin {
     const auto = options.auto === true;
     this.settings.exportedSessions ??= {};
     const cached = this.settings.exportedSessions[state.sessionId];
-    const templatesMatch = cached
-      && cached.folder === this.settings.exportFolder
-      && cached.filename === this.settings.exportFilename;
+    const now = new Date();
+    const cachedStarted = cached?.started ? new Date(cached.started) : undefined;
+    const hasCachedStarted = Boolean(cachedStarted && !Number.isNaN(cachedStarted.getTime()));
+    const startedAt = hasCachedStarted && cachedStarted ? cachedStarted : now;
 
     const context = {
-      date: new Date(),
+      date: now,
       session: exportSessionName(state),
       moment: (value: Date): MomentLike => (moment as unknown as (input: Date) => MomentLike)(value),
     };
     const destination = resolveExportDestination(this.settings.exportFolder, this.settings.exportFilename, context);
     if (destination.errors.length > 0) throw new Error(destination.errors.join(" "));
 
+    const linkBase = cached?.path ?? destination.path;
     const normalizeLinks = (text: string) =>
       replaceWikiLinks(text, (target) => {
-        const file = this.app.metadataCache.getFirstLinkpathDest(target, destination.path);
+        const file = this.app.metadataCache.getFirstLinkpathDest(target, linkBase);
         return file ? noteLinkPath(file.path) : null;
       });
-    const markdown = sessionToMarkdown(state, { ...meta, exportedAt: context.date, normalizeLinks });
-    if (auto && cached && templatesMatch) {
-      const existing = this.app.vault.getAbstractFileByPath(cached.path);
+    const markdown = sessionToMarkdown(state, { ...meta, startedAt, exportedAt: now, normalizeLinks });
+
+    let path: string;
+    if (cached) {
+      // One note per session: both manual and automatic exports update it.
+      path = cached.path;
+      const existing = this.app.vault.getAbstractFileByPath(path);
       if (existing instanceof TFile) {
         await this.app.vault.modify(existing, markdown);
-        return cached.path;
+      } else {
+        await this.ensureVaultFolder(folderOf(path));
+        await this.app.vault.create(path, markdown);
       }
-      await this.ensureVaultFolder(cached.path.slice(0, cached.path.lastIndexOf("/")));
-      await this.app.vault.create(cached.path, markdown);
-      return cached.path;
-    }
-
-    await this.ensureVaultFolder(destination.folder);
-    let path = destination.path;
-    const existing = this.app.vault.getAbstractFileByPath(path);
-    if (auto) {
-      if (existing instanceof TFile) await this.app.vault.modify(existing, markdown);
-      else await this.app.vault.create(path, markdown);
     } else {
-      for (let suffix = 2; this.app.vault.getAbstractFileByPath(path); suffix += 1) {
-        path = withNumericSuffix(destination.path, suffix);
+      await this.ensureVaultFolder(destination.folder);
+      path = destination.path;
+      const existing = this.app.vault.getAbstractFileByPath(path);
+      if (auto) {
+        if (existing instanceof TFile) await this.app.vault.modify(existing, markdown);
+        else await this.app.vault.create(path, markdown);
+      } else {
+        for (let suffix = 2; this.app.vault.getAbstractFileByPath(path); suffix += 1) {
+          path = withNumericSuffix(destination.path, suffix);
+        }
+        await this.app.vault.create(path, markdown);
       }
-      await this.app.vault.create(path, markdown);
     }
 
     this.settings.exportedSessions[state.sessionId] = {
       path,
-      folder: this.settings.exportFolder,
-      filename: this.settings.exportFilename,
+      folder: cached?.folder ?? this.settings.exportFolder,
+      filename: cached?.filename ?? this.settings.exportFilename,
+      started: hasCachedStarted ? cached?.started : startedAt.toISOString(),
     };
     const keys = Object.keys(this.settings.exportedSessions);
     for (const key of keys.slice(0, Math.max(0, keys.length - 200))) delete this.settings.exportedSessions[key];
+    if (state.usage) this.storeSessionUsage(state.sessionId, state.usage);
     await this.saveData(this.settings);
     return path;
+  }
+
+  /** Keeps accumulated token usage across reconnects and plugin reloads. */
+  private rememberSessionUsage(controller: ChatController): void {
+    const state = controller.current.session;
+    if (!state?.usage) return;
+    this.storeSessionUsage(state.sessionId, state.usage);
+    void this.saveData(this.settings);
+  }
+
+  private storeSessionUsage(sessionId: string, usage: SessionUsage): void {
+    this.settings.sessionUsage ??= {};
+    this.settings.sessionUsage[sessionId] = usage;
+    const keys = Object.keys(this.settings.sessionUsage);
+    for (const key of keys.slice(0, Math.max(0, keys.length - 200))) delete this.settings.sessionUsage[key];
   }
 
   /** Auto-exports after a turn, updating one note per session. */
@@ -259,6 +291,7 @@ export default class AgentBridgePlugin extends Plugin {
   }
 
   private async ensureVaultFolder(path: string): Promise<void> {
+    if (!path) return;
     let current = "";
     for (const part of path.split("/")) {
       current = current ? `${current}/${part}` : part;

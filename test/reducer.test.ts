@@ -121,6 +121,69 @@ describe("slash commands", () => {
   });
 });
 
+describe("token usage", () => {
+  it("accumulates per-turn usage and keeps the latest cumulative cost", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("state_update", { state: "running" }));
+    state = applySessionUpdate(state, chunk("state_update", {
+      state: "idle",
+      stopReason: "end_turn",
+      usage: {
+        totalTokens: 100,
+        inputTokens: 60,
+        outputTokens: 10,
+        thoughtTokens: 5,
+        cachedReadTokens: 30,
+        cachedWriteTokens: 0,
+      },
+    }));
+    expect(state.usage?.total).toEqual({
+      totalTokens: 100,
+      inputTokens: 60,
+      outputTokens: 10,
+      thoughtTokens: 5,
+      cachedReadTokens: 30,
+      cachedWriteTokens: 0,
+    });
+
+    state = applySessionUpdate(state, chunk("state_update", { state: "running" }));
+    state = applySessionUpdate(state, chunk("state_update", {
+      state: "idle",
+      stopReason: "end_turn",
+      usage: { totalTokens: 50, inputTokens: 20, outputTokens: 30 },
+    }));
+    expect(state.usage?.total).toEqual({
+      totalTokens: 150,
+      inputTokens: 80,
+      outputTokens: 40,
+      thoughtTokens: 5,
+      cachedReadTokens: 30,
+      cachedWriteTokens: 0,
+    });
+
+    state = applySessionUpdate(state, chunk("usage_update", { used: 1000, size: 2000, cost: { amount: 0.01, currency: "USD" } }));
+    expect(state.usage?.used).toBe(1000);
+    expect(state.usage?.size).toBe(2000);
+    expect(state.usage?.cost).toEqual({ amount: 0.01, currency: "USD" });
+    expect(state.usage?.total?.totalTokens).toBe(150);
+
+    state = applySessionUpdate(state, chunk("usage_update", { used: 900, size: 2000, cost: null }));
+    expect(state.usage?.used).toBe(900);
+    expect(state.usage?.cost).toBeUndefined();
+  });
+
+  it("does not add usage from an idle snapshot without active work", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("state_update", {
+      state: "idle",
+      stopReason: "end_turn",
+      usage: { totalTokens: 100, inputTokens: 60, outputTokens: 40 },
+    }));
+    expect(state.usage?.lastTurn?.totalTokens).toBe(100);
+    expect(state.usage?.total).toBeUndefined();
+  });
+});
+
 describe("config options", () => {
   it("replaces the complete list on config_option_update", () => {
     let state = createSessionState("s1");

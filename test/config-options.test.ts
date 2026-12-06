@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { AgentConnection, type AgentHandlers } from "../src/acp/connection";
 import { ChatController, type ChatControllerOptions, type ChatSnapshot } from "../src/chat/controller";
+import type { SessionUsage } from "../src/session/state";
 
 const FAKE_AGENT = join(fileURLToPath(new URL(".", import.meta.url)), "fixtures", "fake-agent.mjs");
 
@@ -108,6 +109,20 @@ describe("session config options over a real stdio connection", () => {
       const restored = await controller.restoreSession("s1");
       expect(restored).toBe(true);
       expect(option(controller.current, "collaboration_mode")?.currentValue).toBe("plan");
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("restores accumulated token usage on resume", async () => {
+    const usage: SessionUsage = { total: { totalTokens: 120, inputTokens: 80, outputTokens: 40 } };
+    const { controller } = createHarness({ loadUsage: (sessionId) => (sessionId === "s1" ? usage : undefined) });
+    try {
+      await controller.start();
+      await controller.newSession();
+      const restored = await controller.restoreSession("s1");
+      expect(restored).toBe(true);
+      expect(controller.current.session?.usage?.total).toEqual(usage.total);
     } finally {
       controller.dispose();
     }

@@ -71,6 +71,79 @@ describe("transcript markdown", () => {
   });
 
 
+  it("writes session metadata, config values and token usage to the frontmatter", () => {
+    const state = stateWith([
+      user("u1", "first"),
+      agent("a1", "done"),
+      user("u2", "second"),
+      agent("a2", "done again"),
+    ]);
+    state.foreground = "idle";
+    state.stopReason = "end_turn";
+    state.configOptions = [
+      { configId: "model", name: "Model", category: "model", type: "select", currentValue: "gpt-6-luna", options: [], raw: {} },
+      { configId: "mode", name: "Mode", category: "mode", type: "select", currentValue: "agent", options: [], raw: {} },
+      { configId: "collaboration_mode", name: "Collaboration mode", category: "collaboration_mode", type: "select", currentValue: "plan", options: [], raw: {} },
+    ];
+    state.usage = {
+      used: 18104,
+      size: 258400,
+      cost: { amount: 0.045, currency: "USD" },
+      total: {
+        totalTokens: 32019,
+        inputTokens: 10272,
+        cachedReadTokens: 21504,
+        cachedWriteTokens: 0,
+        outputTokens: 243,
+        thoughtTokens: 0,
+      },
+    };
+
+    const markdown = sessionToMarkdown(state, {
+      startedAt: new Date(2026, 11, 7, 9, 15),
+      exportedAt: new Date(2026, 11, 7, 11, 42),
+      agentName: "codex-acp",
+      agentVersion: "2.13.1-preview.3",
+    });
+
+    expect(markdown).toContain("type: agent-session");
+    expect(markdown).toContain("date: 2026-12-07");
+    expect(markdown).toContain('started: "2026-12-07T');
+    expect(markdown).toContain('project: "notes"');
+    expect(markdown).toContain('model_id: "gpt-6-luna"');
+    expect(markdown).toContain('mode: "agent"');
+    expect(markdown).toContain('collaboration_mode: "plan"');
+    expect(markdown).toContain("plan_mode: true");
+    expect(markdown).toContain('status: "completed"');
+    expect(markdown).toContain("turns: 2");
+    expect(markdown).toContain("tokens_total: 32019");
+    expect(markdown).toContain("tokens_input_uncached: 10272");
+    expect(markdown).toContain("tokens_cached_read: 21504");
+    expect(markdown).toContain("tokens_cached_write: 0");
+    expect(markdown).toContain("tokens_output: 243");
+    expect(markdown).toContain("tokens_thought: 0");
+    expect(markdown).toContain("cost_amount: 0.045");
+    expect(markdown).toContain('cost_currency: "USD"');
+    expect(markdown).not.toContain("context_used");
+    expect(markdown).not.toContain("models_used");
+  });
+
+  it("omits optional usage fields that were not reported", () => {
+    const state = stateWith([user("u1", "first"), agent("a1", "done")]);
+    state.foreground = "idle";
+    state.stopReason = "end_turn";
+    state.usage = { total: { totalTokens: 10, inputTokens: 6, outputTokens: 4 } };
+    const markdown = sessionToMarkdown(state);
+    expect(markdown).toContain("tokens_total: 10");
+    expect(markdown).toContain("tokens_input_uncached: 6");
+    expect(markdown).toContain("tokens_output: 4");
+    expect(markdown).not.toContain("tokens_cached_read");
+    expect(markdown).not.toContain("tokens_cached_write");
+    expect(markdown).not.toContain("tokens_thought");
+    expect(markdown).not.toContain("cost_amount");
+    expect(markdown).not.toContain("cost_currency");
+  });
+
   it("keeps a skill reference when copying a turn", () => {
     const skillUser: SessionEntity = {
       kind: "message",

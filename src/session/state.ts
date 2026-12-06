@@ -200,6 +200,84 @@ export function toSessionConfigOptions(value: unknown): SessionConfigOption[] {
   });
 }
 
+/** Token usage for one completed turn, as reported by ACP v2. */
+export interface TokenUsage {
+  totalTokens: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  thoughtTokens?: number;
+  cachedReadTokens?: number;
+  cachedWriteTokens?: number;
+}
+
+export interface SessionCost {
+  amount: number;
+  currency: string;
+}
+
+/** Session-level context, cumulative cost and locally accumulated token usage. */
+export interface SessionUsage {
+  /** Tokens currently in context, from `usage_update`. */
+  used?: number;
+  /** Context window size, from `usage_update`. */
+  size?: number;
+  /** Cumulative session cost, when the agent reports one. */
+  cost?: SessionCost;
+  /** Token usage of the most recently completed turn. */
+  lastTurn?: TokenUsage;
+  /** Sum of the per-turn token usage observed by this client. */
+  total?: TokenUsage;
+}
+
+const TOKEN_USAGE_FIELDS = [
+  "inputTokens",
+  "outputTokens",
+  "thoughtTokens",
+  "cachedReadTokens",
+  "cachedWriteTokens",
+] as const;
+
+function tokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** Normalizes the `usage` object on an idle `state_update`. */
+export function toTokenUsage(value: unknown): TokenUsage | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  const totalTokens = tokenCount(record.totalTokens);
+  if (totalTokens === undefined) return undefined;
+  const usage: TokenUsage = { totalTokens };
+  for (const field of TOKEN_USAGE_FIELDS) {
+    const count = tokenCount(record[field]);
+    if (count !== undefined) usage[field] = count;
+  }
+  return usage;
+}
+
+/** Adds one turn's usage to a running total, keeping missing categories missing. */
+export function addTokenUsage(total: TokenUsage | undefined, turn: TokenUsage): TokenUsage {
+  const result: TokenUsage = { totalTokens: (total?.totalTokens ?? 0) + turn.totalTokens };
+  for (const field of TOKEN_USAGE_FIELDS) {
+    const previous = total?.[field];
+    const next = turn[field];
+    if (previous !== undefined || next !== undefined) result[field] = (previous ?? 0) + (next ?? 0);
+  }
+  return result;
+}
+
+export function toSessionCost(value: unknown): SessionCost | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  return typeof record.amount === "number"
+    && Number.isFinite(record.amount)
+    && record.amount >= 0
+    && typeof record.currency === "string"
+    && record.currency.length > 0
+    ? { amount: record.amount, currency: record.currency }
+    : undefined;
+}
+
 /** A position in the session where the agent allows `session/fork`. */
 export interface SessionCursor {
   cursorId: string;
@@ -253,7 +331,7 @@ export interface SessionState {
   /** `undefined` means the agent has not reported a background list. */
   background?: BackgroundItem[];
   title?: string;
-  usage?: { used?: number; size?: number; tokens?: unknown };
+  usage?: SessionUsage;
   notices: SessionNotice[];
   /** Terminals reported by the agent, keyed by terminal id. */
   terminals: Record<string, TerminalState>;

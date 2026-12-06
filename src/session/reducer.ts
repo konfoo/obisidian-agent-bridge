@@ -5,9 +5,12 @@ import {
   type SessionState,
   type SessionUpdate,
   type ToolCallEntity,
+  addTokenUsage,
   toArray,
   toSessionConfigOptions,
+  toSessionCost,
   toSlashCommands,
+  toTokenUsage,
 } from "./state";
 
 /**
@@ -71,6 +74,7 @@ export function applySessionUpdate(state: SessionState, update: SessionUpdate): 
       }));
 
     case "state_update": {
+      const wasActive = state.foreground === "running" || state.foreground === "requires_action";
       const next: SessionState = { ...state, rev: state.rev + 1 };
       if (typeof update.state === "string") {
         next.foreground = update.state as SessionState["foreground"];
@@ -86,6 +90,16 @@ export function applySessionUpdate(state: SessionState, update: SessionUpdate): 
         const error = update.error as { code?: number; message?: string } | undefined | null;
         if (error && typeof error.message === "string") next.error = { code: error.code, message: error.message };
         else delete next.error;
+      }
+      if (update.usage !== undefined && update.usage !== null) {
+        const turn = toTokenUsage(update.usage);
+        if (turn) {
+          const usage = { ...next.usage, lastTurn: turn };
+          // A repeated or resume snapshot may carry the last turn's usage. Only
+          // count a live transition from active work to idle.
+          if (wasActive && next.foreground === "idle") usage.total = addTokenUsage(usage.total, turn);
+          next.usage = usage;
+        }
       }
       return next;
     }
@@ -106,10 +120,18 @@ export function applySessionUpdate(state: SessionState, update: SessionUpdate): 
       return { ...state, title: update.title, rev: state.rev + 1 };
 
     case "usage_update": {
-      const used = typeof update.used === "number" ? update.used : state.usage?.used;
-      const size = typeof update.size === "number" ? update.size : state.usage?.size;
-      const tokens = update.tokenCount ?? update.token_count ?? state.usage?.tokens;
-      return { ...state, usage: { used, size, tokens }, rev: state.rev + 1 };
+      const usage = { ...state.usage };
+      if (typeof update.used === "number") usage.used = update.used;
+      if (typeof update.size === "number") usage.size = update.size;
+      if ("cost" in update) {
+        if (update.cost === null) {
+          delete usage.cost;
+        } else {
+          const cost = toSessionCost(update.cost);
+          if (cost) usage.cost = cost;
+        }
+      }
+      return { ...state, usage, rev: state.rev + 1 };
     }
 
     case "terminal_update": {

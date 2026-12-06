@@ -4,6 +4,7 @@ import { strings } from "./strings";
 export interface TranscriptMeta {
   agentName?: string;
   agentVersion?: string;
+  startedAt?: Date;
   exportedAt?: Date;
   /** Rewrites `[[Note]]` links, normally to a vault-wide path. */
   normalizeLinks?: (text: string) => string;
@@ -109,18 +110,109 @@ function yaml(value: string): string {
   return JSON.stringify(value);
 }
 
+function localDate(value: Date): string {
+  return [
+    value.getFullYear(),
+    String(value.getMonth() + 1).padStart(2, "0"),
+    String(value.getDate()).padStart(2, "0"),
+  ].join("-");
+}
+
+function projectName(cwd: string | undefined): string | undefined {
+  if (!cwd) return undefined;
+  const parts = cwd.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || undefined;
+}
+
+function configValue(state: SessionState, configId: string | undefined, category: string): string | undefined {
+  const option = configId
+    ? state.configOptions.find((candidate) => candidate.configId === configId)
+    : undefined;
+  const resolved = option ?? state.configOptions.find((candidate) => candidate.category === category);
+  return typeof resolved?.currentValue === "string" ? resolved.currentValue : undefined;
+}
+
+function statusOf(state: SessionState): string | undefined {
+  if (state.foreground === "running") return "in_progress";
+  if (state.foreground === "requires_action") return "waiting";
+  switch (state.stopReason) {
+    case "end_turn":
+      return "completed";
+    case "cancelled":
+      return "cancelled";
+    case "error":
+      return "error";
+    case "refusal":
+      return "refused";
+    case "max_tokens":
+      return "max_tokens";
+    default:
+      return undefined;
+  }
+}
+
+function frontmatterUsage(state: SessionState): string[] {
+  const lines: string[] = [];
+  const total = state.usage?.total;
+  if (total) {
+    lines.push(`tokens_total: ${total.totalTokens}`);
+    const optional: [string, number | undefined][] = [
+      ["tokens_input_uncached", total.inputTokens],
+      ["tokens_cached_read", total.cachedReadTokens],
+      ["tokens_cached_write", total.cachedWriteTokens],
+      ["tokens_output", total.outputTokens],
+      ["tokens_thought", total.thoughtTokens],
+    ];
+    for (const [key, value] of optional) {
+      if (value !== undefined) lines.push(`${key}: ${value}`);
+    }
+  }
+  const cost = state.usage?.cost;
+  if (cost) {
+    lines.push(`cost_amount: ${cost.amount}`);
+    lines.push(`cost_currency: ${yaml(cost.currency)}`);
+  }
+  return lines;
+}
+
 /** The whole session as a Markdown note, suitable for saving in the vault. */
 export function sessionToMarkdown(state: SessionState, meta: TranscriptMeta = {}): string {
   const title = (state.title?.trim() || strings.transcript.untitled).replace(/\s+/g, " ");
   const exportedAt = meta.exportedAt ?? new Date();
+  const startedAt = meta.startedAt instanceof Date && !Number.isNaN(meta.startedAt.getTime())
+    ? meta.startedAt
+    : exportedAt;
+  const project = projectName(state.cwd);
+  const modelId = configValue(state, undefined, "model");
+  const mode = configValue(state, undefined, "mode");
+  const collaborationMode = configValue(state, "collaboration_mode", "collaboration_mode");
+  const status = statusOf(state);
+  const turns = state.entities.filter(
+    (entity) => entity.kind === "message" && entity.type === "user_message",
+  ).length;
   const frontmatter = [
     "---",
     `title: ${yaml(title)}`,
     `session: ${yaml(state.sessionId)}`,
+    "type: agent-session",
+    `date: ${localDate(startedAt)}`,
+    `started: ${yaml(startedAt.toISOString())}`,
+    ...(project ? [`project: ${yaml(project)}`] : []),
     ...(state.cwd ? [`cwd: ${yaml(state.cwd)}`] : []),
     ...(meta.agentName
       ? [`agent: ${yaml([meta.agentName, meta.agentVersion].filter(Boolean).join(" "))}`]
       : []),
+    ...(modelId ? [`model_id: ${yaml(modelId)}`] : []),
+    ...(mode ? [`mode: ${yaml(mode)}`] : []),
+    ...(collaborationMode
+      ? [
+        `collaboration_mode: ${yaml(collaborationMode)}`,
+        `plan_mode: ${collaborationMode.toLowerCase() === "plan"}`,
+      ]
+      : []),
+    ...(status ? [`status: ${yaml(status)}`] : []),
+    `turns: ${turns}`,
+    ...frontmatterUsage(state),
     `exported: ${yaml(exportedAt.toISOString())}`,
     "tags: [agent-bridge]",
     "---",

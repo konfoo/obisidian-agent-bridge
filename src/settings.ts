@@ -2,6 +2,7 @@ import { App, PluginSettingTab, Setting, moment, type SettingDefinitionItem, typ
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type AgentBridgePlugin from "./main";
+import type { SessionUsage } from "./session/state";
 import {
   type MomentLike,
   DEFAULT_EXPORT_FILENAME,
@@ -33,8 +34,10 @@ export interface AgentBridgeSettings {
   exportFilename: string;
   /** Writes an updated Markdown file when a turn ends. */
   exportAuto: boolean;
-  /** Auto-export file per session, so later turns update the same note. */
-  exportedSessions?: Record<string, { path: string; folder: string; filename: string }>;
+  /** One exported note per session, so later turns update the same note. */
+  exportedSessions?: Record<string, { path: string; folder: string; filename: string; started?: string }>;
+  /** Accumulated token usage, kept across reconnects and plugin reloads. */
+  sessionUsage?: Record<string, SessionUsage>;
   /** Remembered session, used with `restoreLastSession`. */
   lastSession?: { id: string; cwd: string };
   /** Automatic reconnect attempts before waiting for the user. */
@@ -63,6 +66,7 @@ export const DEFAULT_SETTINGS: AgentBridgeSettings = {
   exportFilename: DEFAULT_EXPORT_FILENAME,
   exportAuto: false,
   exportedSessions: {},
+  sessionUsage: {},
 };
 
 export class AgentBridgeSettingTab extends PluginSettingTab {

@@ -9,7 +9,14 @@ import {
   type SessionPage,
   describeError,
 } from "../acp/connection";
-import { createSessionState, type ContentBlock, type ForegroundState, type SessionState, type SessionUpdate } from "../session/state";
+import {
+  createSessionState,
+  type ContentBlock,
+  type ForegroundState,
+  type SessionState,
+  type SessionUpdate,
+  type SessionUsage,
+} from "../session/state";
 import { applySessionUpdate } from "../session/reducer";
 
 export type InputState = "queued" | "sending" | "accepted" | "failed" | "unconfirmed";
@@ -154,6 +161,8 @@ export interface ChatControllerOptions {
   restoreSessionId?: string;
   /** Called whenever the active session changes, so the caller can remember it. */
   onSessionChanged?: (sessionId: string, cwd: string) => void;
+  /** Loads accumulated usage for a session after resume/reconnect. */
+  loadUsage?: (sessionId: string) => SessionUsage | undefined;
   /** Called after foreground work ends and the conversation becomes idle. */
   onTurnEnd?: () => void;
 }
@@ -188,6 +197,8 @@ export class ChatController {
   private reconnecting = false;
   private replayCompleted = false;
   private openingSession = false;
+  /** Usage in resume/replay snapshots belongs to earlier turns, not new work. */
+  private suppressUsage = false;
   /** Updates that arrived before `session/new` returned the new session id. */
   private pendingSessionUpdates: { sessionId: string; update: SessionUpdate }[] = [];
   private reconnectTimer?: ReturnType<typeof setTimeout>;
@@ -633,6 +644,7 @@ export class ChatController {
     const agent = this.agent;
     if (!agent) return false;
     this.replayCompleted = false;
+    this.suppressUsage = true;
     this.subagents.clear();
     this.patch({ session: createSessionState(sessionId, cwd), subagents: [], replaying: true, configPending: undefined });
     try {
@@ -640,15 +652,26 @@ export class ChatController {
       if (!this.replayCompleted) throw new Error("履歴の再生が完了しませんでした。");
       const current = this.snapshot.session;
       if (current) {
+        const cachedUsage = this.options.loadUsage?.(sessionId);
+        const usage = cachedUsage
+          ? {
+            ...cachedUsage,
+            ...(current.usage?.used !== undefined ? { used: current.usage.used } : {}),
+            ...(current.usage?.size !== undefined ? { size: current.usage.size } : {}),
+            ...(current.usage?.cost ? { cost: current.usage.cost } : {}),
+          }
+          : current.usage;
         this.patch({
-          session: { ...current, commands: resumed.commands, configOptions: resumed.configOptions },
+          session: { ...current, commands: resumed.commands, configOptions: resumed.configOptions, ...(usage ? { usage } : {}) },
           replaying: false,
         });
       } else {
         this.patch({ replaying: false });
       }
+      this.suppressUsage = false;
       return true;
     } catch {
+      this.suppressUsage = false;
       this.patch({ replaying: false, ...(previous ? { session: previous } : { session: undefined }) });
       return false;
     }
@@ -658,6 +681,7 @@ export class ChatController {
     const agent = this.agent;
     if (!agent) return;
     this.subagents.clear();
+    this.suppressUsage = false;
     this.openingSession = true;
     this.pendingSessionUpdates = [];
     try {
@@ -766,6 +790,9 @@ export class ChatController {
   }
 
   private applyUpdate(sessionId: string, update: SessionUpdate): void {
+    if (this.suppressUsage && update.sessionUpdate === "state_update") {
+      update = { ...update, usage: undefined };
+    }
     const parent = this.snapshot.session;
     // ACP allows session updates before the setup response. Until the new
     // session id is known, hold them instead of mistaking them for subagents.
