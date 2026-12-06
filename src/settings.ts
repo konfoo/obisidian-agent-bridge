@@ -25,6 +25,8 @@ export interface AgentBridgeSettings {
   autoReconnect: boolean;
   /** Reopens the session used last time when a view starts. */
   restoreLastSession: boolean;
+  /** Vault folder where exported Markdown transcripts are written. */
+  exportFolder: string;
   /** Remembered session, used with `restoreLastSession`. */
   lastSession?: { id: string; cwd: string };
   /** Automatic reconnect attempts before waiting for the user. */
@@ -48,6 +50,7 @@ export const DEFAULT_SETTINGS: AgentBridgeSettings = {
   autoReconnect: true,
   autoReconnectMaxAttempts: 6,
   restoreLastSession: true,
+  exportFolder: "Agent Bridge",
 };
 
 export class AgentBridgeSettingTab extends PluginSettingTab {
@@ -80,6 +83,17 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
         name: "前回の会話を開く",
         desc: "会話を開いたとき、最後に使っていた会話をエージェントの履歴から復元します。",
         control: { type: "toggle", key: "restoreLastSession" },
+      },
+      {
+        type: "group",
+        heading: "チャット履歴",
+        items: [
+          {
+            name: "Markdown の出力先",
+            desc: "Vault 内のフォルダーです。空欄なら Agent Bridge に書き出します。",
+            control: { type: "text", key: "exportFolder" },
+          },
+        ],
       },
       {
         name: "接続が切れたら自動で再接続する",

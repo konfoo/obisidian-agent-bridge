@@ -80,7 +80,8 @@ describe("chat controller over a real stdio connection", () => {
       expect(snapshot.session?.stopReason).toBe("end_turn");
       expect(snapshot.session?.entities.map((entity) => entity.kind)).toEqual(["message", "tool_call", "message"]);
       expect(agentText(snapshot)).toBe("OK");
-      expect(snapshot.inputs).toMatchObject([{ state: "accepted", messageId: "msg-1" }]);
+      // Once the message is in the transcript, the receipt chip is no longer needed.
+      expect(snapshot.inputs).toEqual([]);
       expect(statuses).toEqual(["connecting", "ready"]);
       expect(sent.some((message) => (message as { method?: string }).method === "initialize")).toBe(true);
       expect(received.some((message) => (message as { method?: string }).method === "session/update")).toBe(true);
@@ -98,8 +99,8 @@ describe("chat controller over a real stdio connection", () => {
 
       await controller.send("stop counting");
       const snapshot = await waitFor(() => controller.current, isIdle);
-      expect(snapshot.inputs[1]).toMatchObject({ state: "accepted", via: "steer", steerOutcome: "injected" });
       expect(agentText(snapshot)).toContain("steered");
+      expect(snapshot.inputs).toEqual([]);
     } finally {
       controller.dispose();
     }
@@ -114,9 +115,8 @@ describe("chat controller over a real stdio connection", () => {
       await waitFor(() => controller.current, (snapshot) => snapshot.session?.foreground === "running");
       await controller.send("adjust");
       const snapshot = await waitFor(() => controller.current, isIdle);
-      // Acceptance is all the protocol guarantees here; whether the running turn was steered is unknown.
-      expect(snapshot.inputs[1]).toMatchObject({ state: "accepted", via: "prompt" });
-      expect(snapshot.inputs[1]?.steerOutcome).toBeUndefined();
+      expect(agentText(snapshot)).toContain("OK");
+      expect(snapshot.inputs).toEqual([]);
     } finally {
       controller.dispose();
     }
@@ -130,12 +130,37 @@ describe("chat controller over a real stdio connection", () => {
       await waitFor(() => controller.current, (snapshot) => snapshot.session?.foreground === "running");
 
       await controller.send("afterwards", [], { queue: true });
-      expect(controller.current.inputs[1]).toMatchObject({ state: "queued", via: "queue" });
+      expect(controller.current.inputs[0]).toMatchObject({ state: "queued", via: "queue" });
 
       await controller.cancel();
-      const snapshot = await waitFor(() => controller.current, (value) => isIdle(value) && value.inputs[1]?.state === "accepted");
+      const snapshot = await waitFor(() => controller.current, (value) => isIdle(value) && agentText(value).includes("OK"));
       expect(snapshot.session?.stopReason).toBe("end_turn");
-      expect(snapshot.inputs[1]).toMatchObject({ state: "accepted", via: "prompt", messageId: "msg-2" });
+      expect(snapshot.inputs).toEqual([]);
+      expect(
+        snapshot.session?.entities.some(
+          (entity) => entity.kind === "message" && entity.type === "user_message" && textOf(entity.content) === "afterwards",
+        ),
+      ).toBe(true);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+
+  it("does not bring accepted receipts back in later turns", async () => {
+    const { controller } = createHarness();
+    try {
+      await controller.start();
+      await controller.send("hello");
+      await waitFor(() => controller.current, isIdle);
+      expect(controller.current.inputs).toEqual([]);
+
+      await controller.send("count to ten");
+      const running = await waitFor(
+        () => controller.current,
+        (snapshot) => snapshot.session?.foreground === "running",
+      );
+      expect(running.inputs.some((input) => input.label === "hello")).toBe(false);
     } finally {
       controller.dispose();
     }
@@ -205,8 +230,8 @@ describe("queued input", () => {
     try {
       await controller.start();
       await controller.send("right away", [], { queue: true });
-      const snapshot = await waitFor(() => controller.current, (value) => isIdle(value) && value.inputs[0]?.state === "accepted");
-      expect(snapshot.inputs[0]).toMatchObject({ state: "accepted", via: "prompt", messageId: "msg-1" });
+      const snapshot = await waitFor(() => controller.current, (value) => isIdle(value) && agentText(value).includes("OK"));
+      expect(snapshot.inputs).toEqual([]);
     } finally {
       controller.dispose();
     }

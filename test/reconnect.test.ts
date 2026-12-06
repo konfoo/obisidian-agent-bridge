@@ -74,8 +74,8 @@ describe("reconnecting to an agent", () => {
       expect(restored.inputs[0]?.state).toBe("unconfirmed");
 
       await controller.retryUnconfirmedPrompts();
-      const retried = await waitFor(() => controller.current, (snapshot) => snapshot.inputs[0]?.state === "accepted");
-      expect(retried.inputs[0]).toMatchObject({ state: "accepted", messageId: "msg-1" });
+      // The receipt disappears once the resend is accepted and visible.
+      const retried = await waitFor(() => controller.current, (snapshot) => snapshot.inputs.length === 0);
       // The resend reused the key, so the message is still there only once.
       expect(messages(retried)).toEqual(["user_message:crash"]);
 

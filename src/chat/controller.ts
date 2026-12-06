@@ -685,7 +685,33 @@ export class ChatController {
 
     const session = applySessionUpdate(parent, update);
     this.patch({ session });
+    this.pruneAcceptedInputs(session);
     if (session.foreground === "idle" && parent.foreground !== "idle") this.flushQueue();
+  }
+
+  /**
+   * Accepted inputs are only a receipt while the message is on its way. Once
+   * it is visible in the transcript (or the turn has ended), the chat itself is
+   * the record, so the extra chip must not carry over to later turns.
+   */
+  private pruneAcceptedInputs(session: SessionState): void {
+    const inputs = this.snapshot.inputs;
+    if (!inputs.some((input) => input.state === "accepted")) return;
+    const visibleMessageIds = new Set(
+      session.entities.flatMap((entity) =>
+        entity.kind === "message" && entity.type === "user_message" ? [entity.id] : [],
+      ),
+    );
+    const idle = session.foreground === "idle";
+    const remaining = inputs.filter((input) => {
+      if (input.state !== "accepted") return true;
+      // A steered instruction has no message id on the response; keep its
+      // receipt until the turn ends.
+      if (input.via === "steer") return !idle;
+      if (idle) return false;
+      return !(input.messageId && visibleMessageIds.has(input.messageId));
+    });
+    if (remaining.length !== inputs.length) this.patch({ inputs: remaining });
   }
 
   private applySubagentUpdate(update: SessionUpdate): void {
@@ -848,6 +874,10 @@ export class ChatController {
     this.patch({
       inputs: this.snapshot.inputs.map((input) => (ids.has(input.localId) ? { ...input, ...changes } : input)),
     });
+    // The acceptance can arrive after the turn already ended (the response is
+    // sent after the update stream), so prune here as well.
+    const session = this.snapshot.session;
+    if (changes.state === "accepted" && session) this.pruneAcceptedInputs(session);
   }
 
   private patch(changes: Partial<ChatSnapshot>): void {

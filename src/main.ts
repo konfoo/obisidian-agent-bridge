@@ -15,6 +15,9 @@ import {
   type AgentBridgeSettings,
 } from "./settings";
 import { parseKeyValue, parseLines, parseServerConfigs } from "./settings-parsers";
+import type { SessionState } from "./session/state";
+import { exportBaseName, exportFolderPath, exportTimestamp } from "./export-path";
+import { sessionToMarkdown, type TranscriptMeta } from "./ui/transcript";
 import { AgentBridgeChatView, VIEW_TYPE_AGENT_BRIDGE } from "./ui/chat-view";
 import { strings } from "./ui/strings";
 
@@ -56,6 +59,11 @@ export default class AgentBridgePlugin extends Plugin {
       id: "history",
       name: "会話の履歴",
       checkCallback: (checking) => this.withActiveView(checking, (view) => void view.openHistory()),
+    });
+    this.addCommand({
+      id: "export-transcript",
+      name: "会話を Markdown に書き出す",
+      checkCallback: (checking) => this.withActiveView(checking, (view) => void view.exportTranscript()),
     });
     this.addCommand({
       id: "reconnect",
@@ -157,6 +165,36 @@ export default class AgentBridgePlugin extends Plugin {
       new Notice(`Agent Bridge: ${error instanceof Error ? error.message : String(error)}`);
     }
     return bridge;
+  }
+
+  /** Writes the conversation as a Markdown note in the configured vault folder. */
+  async exportTranscript(state: SessionState, meta: TranscriptMeta = {}): Promise<string> {
+    const folder = exportFolderPath(this.settings.exportFolder);
+    await this.ensureVaultFolder(folder);
+    const markdown = sessionToMarkdown(state, meta);
+    const stamp = exportTimestamp(new Date());
+    const base = `${stamp} ${exportBaseName(state.title ?? "")}`;
+    let path = `${folder}/${base}.md`;
+    for (let suffix = 2; this.app.vault.getAbstractFileByPath(path); suffix += 1) {
+      path = `${folder}/${base} ${suffix}.md`;
+    }
+    await this.app.vault.create(path, markdown);
+    return path;
+  }
+
+  private async ensureVaultFolder(path: string): Promise<void> {
+    let current = "";
+    for (const part of path.split("/")) {
+      current = current ? `${current}/${part}` : part;
+      if (this.app.vault.getAbstractFileByPath(current)) continue;
+      try {
+        await this.app.vault.createFolder(current);
+      } catch (error) {
+        // A concurrent creation is fine; anything else (for example a file
+        // occupying the path) will fail the subsequent create.
+        if (!this.app.vault.getAbstractFileByPath(current)) throw error;
+      }
+    }
   }
 
   /** The folder the agent works in. The vault is only used when the user opts in. */

@@ -8,7 +8,9 @@ import type { SessionState } from "../session/state";
 import type AgentBridgePlugin from "../main";
 import type { AgentToolCall } from "../mcp/bridge";
 import { type ContentBlock, entityKey, forkCursorBefore, textOf, type SessionEntity } from "../session/state";
+import { copyText } from "./clipboard";
 import { isDiffBlock, renderDiffBlock } from "./diff";
+import { turnMarkdown } from "./transcript";
 import { ConfirmModal, ConsentModal, type ConsentRequest, ElicitationModal, SessionHistoryModal } from "./modals";
 import { strings } from "./strings";
 
@@ -203,6 +205,25 @@ export class AgentBridgeChatView extends ItemView {
     return this.controller?.reconnect() ?? Promise.resolve();
   }
 
+  /** Writes the current conversation to the configured vault folder. */
+  async exportTranscript(): Promise<void> {
+    const controller = this.controller;
+    const state = controller?.current.session;
+    if (!controller || !state) {
+      new Notice(strings.export.empty);
+      return;
+    }
+    try {
+      const path = await this.plugin.exportTranscript(state, {
+        agentName: controller.current.agent?.name,
+        agentVersion: controller.current.agent?.version,
+      });
+      new Notice(strings.export.done(path));
+    } catch (error) {
+      new Notice(`${strings.export.failed} ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   /** Shows the agent's session history and opens a chosen session. */
   openHistory(): void {
     const controller = this.controller;
@@ -263,6 +284,10 @@ export class AgentBridgeChatView extends ItemView {
     this.stopButton = toolbar.createEl("button", { cls: "clickable-icon agent-bridge-toolbar-button", attr: { "aria-label": strings.action.stop } });
     setIcon(this.stopButton, "square");
     this.stopButton.addEventListener("click", () => void this.cancel());
+    const exportButton = toolbar.createEl("button", { cls: "clickable-icon", attr: { "aria-label": strings.export.button } });
+    setIcon(exportButton, "download");
+    setTooltip(exportButton, strings.export.button);
+    exportButton.addEventListener("click", () => void this.exportTranscript());
     const historyButton = toolbar.createEl("button", { cls: "clickable-icon", attr: { "aria-label": strings.history.heading } });
     setIcon(historyButton, "history");
     historyButton.addEventListener("click", () => this.openHistory());
@@ -603,18 +628,63 @@ export class AgentBridgeChatView extends ItemView {
       const component = new Component();
       component.load();
       this.entityComponents.set(el, component);
-      void MarkdownRenderer.render(this.app, text, body, "", component);
+      void MarkdownRenderer.render(this.app, text, body, "", component).then(() => this.addCodeCopyButtons(body));
     } else {
       body.addClass("agent-bridge-plain");
       body.textContent = text;
     }
-    const cursorId = this.forkCursorFor(snapshot, entity);
-    if (cursorId) {
-      const actions = el.createDiv({ cls: "agent-bridge-message-actions" });
-      const fork = actions.createEl("button", { cls: "agent-bridge-fork", text: strings.action.fork });
-      setTooltip(fork, strings.history.forkAtMessage);
-      fork.addEventListener("click", () => this.forkAt(cursorId));
+    if (entity.type === "agent_message" && text.trim()) {
+      const actions = el.createDiv({ cls: "agent-bridge-message-actions is-agent" });
+      const copy = actions.createEl("button", { cls: "agent-bridge-copy-icon", attr: { "aria-label": strings.copy.message } });
+      setIcon(copy, "copy");
+      setTooltip(copy, strings.copy.message);
+      copy.addEventListener("click", () => void this.copyWithNotice(text, strings.copy.messageDone));
     }
+    if (entity.type === "user_message") {
+      const actions = el.createDiv({ cls: "agent-bridge-message-actions" });
+      const copy = actions.createEl("button", { cls: "agent-bridge-copy", text: strings.copy.turn });
+      copy.addEventListener("click", () => this.copyTurn(entity.id));
+      const cursorId = this.forkCursorFor(snapshot, entity);
+      if (cursorId) {
+        const fork = actions.createEl("button", { cls: "agent-bridge-fork", text: strings.action.fork });
+        setTooltip(fork, strings.history.forkAtMessage);
+        fork.addEventListener("click", () => this.forkAt(cursorId));
+      }
+    }
+  }
+
+  /** Adds a copy control to each fenced code block that does not have one yet. */
+  private addCodeCopyButtons(container: HTMLElement): void {
+    for (const pre of container.querySelectorAll("pre")) {
+      if (pre.querySelector("button")) continue;
+      const code = pre.querySelector("code");
+      if (!code) continue;
+      const button = pre.createEl("button", {
+        cls: "agent-bridge-code-copy",
+        attr: { "aria-label": strings.copy.code },
+      });
+      setIcon(button, "copy");
+      setTooltip(button, strings.copy.code);
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void this.copyWithNotice(code.textContent ?? "", strings.copy.codeDone);
+      });
+    }
+  }
+
+  private copyTurn(messageId: string): void {
+    const state = this.controller?.current.session;
+    if (!state) return;
+    void this.copyWithNotice(turnMarkdown(state, messageId), strings.copy.turnDone);
+  }
+
+  private async copyWithNotice(text: string, done: string): Promise<void> {
+    if (!text.trim()) {
+      new Notice(strings.copy.empty);
+      return;
+    }
+    new Notice((await copyText(text)) ? done : strings.copy.failed);
   }
 
   /**
