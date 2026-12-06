@@ -184,6 +184,25 @@ describe("chat controller over a real stdio connection", () => {
     }
   });
 
+
+  it("loads advertised slash commands and replaces them on update", async () => {
+    const { controller } = createHarness();
+    try {
+      await controller.start();
+      expect(controller.current.session?.commands.map((command) => `${command.type}:${command.name}`)).toEqual([
+        "command:web",
+        "command:plan",
+        "skill:review",
+      ]);
+
+      await controller.send("commands");
+      const snapshot = await waitFor(() => controller.current, isIdle);
+      expect(snapshot.session?.commands.map((command) => command.name)).toEqual(["test", "status"]);
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it("shows permission requests and returns the chosen option", async () => {
     const { controller } = createHarness();
     try {

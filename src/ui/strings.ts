@@ -32,6 +32,7 @@ export const strings = {
     attachSelection: "選択範囲を添付",
     attachHint: "入力欄で @ を押すとノートを選択できます。",
     mentionPlaceholder: "添付するノートを選択",
+    commandMenu: "スラッシュコマンド",
     attachmentFailed: "ノートを添付できませんでした。",
     removeAttachment: "添付を外す",
     noActiveNote: "添付できるノートがありません。",

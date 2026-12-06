@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import * as acp from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import type { ContentBlock, SessionUpdate } from "../session/state";
+import { toSlashCommands, type ContentBlock, type SessionUpdate, type SlashCommand } from "../session/state";
 import type { SpawnSpec } from "./command";
 import { resolveCommand } from "./command";
 import type { McpBridge } from "../mcp/bridge";
@@ -85,6 +85,12 @@ export interface SessionPage {
   nextCursor?: string;
 }
 
+/** The session id and current command list returned by session setup. */
+export interface SessionSetup {
+  sessionId: string;
+  commands: SlashCommand[];
+}
+
 export interface AgentHandlers {
   onStatus(status: ConnectionStatus, detail?: string): void;
   onAuthState?(state: string): void;
@@ -100,14 +106,14 @@ export interface AgentApi {
   readonly info: InitializeInfo | undefined;
   connect(): Promise<InitializeInfo>;
   authStatus(): Promise<{ state: string }>;
-  newSession(params: { cwd: string; configOptions?: Record<string, string> }): Promise<{ sessionId: string }>;
+  newSession(params: { cwd: string; configOptions?: Record<string, string> }): Promise<SessionSetup>;
   /** Reattaches to an existing session; with `replay` the agent replays its history first. */
-  resumeSession(params: { sessionId: string; cwd: string; replay: boolean }): Promise<{ sessionId: string }>;
+  resumeSession(params: { sessionId: string; cwd: string; replay: boolean }): Promise<SessionSetup>;
   listSessions(params: { cwd?: string; cursor?: string }): Promise<SessionPage>;
   /** Deletes a session. A session that is already gone counts as deleted. */
   deleteSession(sessionId: string): Promise<void>;
   /** Copies a session, optionally only the turns before a cursor. */
-  forkSession(params: { sessionId: string; cwd: string; cursorId?: string }): Promise<{ sessionId: string }>;
+  forkSession(params: { sessionId: string; cwd: string; cursorId?: string }): Promise<SessionSetup>;
   prompt(params: { sessionId: string; prompt: ContentBlock[]; idempotencyKey: string }): Promise<{ messageId: string }>;
   steer(params: { sessionId: string; prompt: ContentBlock[] }): Promise<{ outcome?: string; reason?: string }>;
   cancel(sessionId: string): Promise<void>;
@@ -326,7 +332,7 @@ export class AgentConnection implements AgentApi {
     }
   }
 
-  async newSession(params: { cwd: string; configOptions?: Record<string, string> }): Promise<{ sessionId: string }> {
+  async newSession(params: { cwd: string; configOptions?: Record<string, string> }): Promise<SessionSetup> {
     const configOptions = Object.entries(params.configOptions ?? {}).map(([configId, value]) => ({ configId, type: "id" as const, value }));
     const mcpServers = this.mcp?.declarations() ?? [];
     const result = await this.agent.request(acp.methods.agent.session.new, {
@@ -334,19 +340,22 @@ export class AgentConnection implements AgentApi {
       ...(configOptions.length ? { configOptions } : {}),
       ...(mcpServers.length ? { mcpServers } : {}),
     });
-    return { sessionId: result.sessionId };
+    return { sessionId: result.sessionId, commands: toSlashCommands(result.availableCommands) };
   }
 
-  async resumeSession(params: { sessionId: string; cwd: string; replay: boolean }): Promise<{ sessionId: string }> {
+  async resumeSession(params: { sessionId: string; cwd: string; replay: boolean }): Promise<SessionSetup> {
     const mcpServers = this.mcp?.declarations() ?? [];
-    await this.agent.request(acp.methods.agent.session.resume, {
+    const result = await this.agent.request(acp.methods.agent.session.resume, {
       sessionId: params.sessionId,
       cwd: params.cwd,
       ...(mcpServers.length ? { mcpServers } : {}),
       ...(params.replay ? { replayFrom: { type: "start" as const } } : {}),
     } as never);
     // The response confirms that the session is active again; it carries no new id.
-    return { sessionId: params.sessionId };
+    return {
+      sessionId: params.sessionId,
+      commands: toSlashCommands((result as { availableCommands?: unknown }).availableCommands),
+    };
   }
 
   async listSessions(params: { cwd?: string; cursor?: string }): Promise<SessionPage> {
@@ -375,7 +384,7 @@ export class AgentConnection implements AgentApi {
     }
   }
 
-  async forkSession(params: { sessionId: string; cwd: string; cursorId?: string }): Promise<{ sessionId: string }> {
+  async forkSession(params: { sessionId: string; cwd: string; cursorId?: string }): Promise<SessionSetup> {
     const mcpServers = this.mcp?.declarations() ?? [];
     const result = await this.agent.request(acp.methods.agent.session.fork, {
       sessionId: params.sessionId,
@@ -383,9 +392,9 @@ export class AgentConnection implements AgentApi {
       ...(mcpServers.length ? { mcpServers } : {}),
       ...(params.cursorId ? { cursorId: params.cursorId } : {}),
     } as never);
-    const response = result as unknown as { sessionId?: string };
+    const response = result as unknown as { sessionId?: string; availableCommands?: unknown };
     if (!response.sessionId) throw new Error("The agent did not return the forked session.");
-    return { sessionId: response.sessionId };
+    return { sessionId: response.sessionId, commands: toSlashCommands(response.availableCommands) };
   }
 
   async prompt(params: { sessionId: string; prompt: ContentBlock[]; idempotencyKey: string }): Promise<{ messageId: string }> {

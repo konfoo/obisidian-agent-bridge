@@ -7,7 +7,15 @@ import { isForegroundActive, type ChatController, type ChatSnapshot, type Pendin
 import type { SessionState } from "../session/state";
 import type AgentBridgePlugin from "../main";
 import type { AgentToolCall } from "../mcp/bridge";
-import { type ContentBlock, entityKey, forkCursorBefore, textOf, type SessionEntity } from "../session/state";
+import {
+  type ContentBlock,
+  entityKey,
+  forkCursorBefore,
+  slashCommandsOf,
+  textOf,
+  type SessionEntity,
+  type SlashCommand,
+} from "../session/state";
 import { copyText } from "./clipboard";
 import { isDiffBlock, renderDiffBlock } from "./diff";
 import { turnMarkdown } from "./transcript";
@@ -103,6 +111,9 @@ export class AgentBridgeChatView extends ItemView {
   private shownElicitationKey?: number;
   private inputsSignature = "";
   private mentionOpen = false;
+  private commandMenuSignature = "";
+  private commandMenuIndex = 0;
+  private visibleCommands: SlashCommand[] = [];
   private attachments: Attachment[] = [];
   private stickToBottom = true;
   /** Tool calls whose App should be shown, keyed by tool call id. */
@@ -126,6 +137,7 @@ export class AgentBridgeChatView extends ItemView {
   private permissionEl!: HTMLElement;
   private inputsEl!: HTMLElement;
   private attachmentEl!: HTMLElement;
+  private commandMenuEl!: HTMLElement;
   private inputEl!: HTMLTextAreaElement;
   private sendButton!: HTMLButtonElement;
   private queueButton!: HTMLButtonElement;
@@ -307,6 +319,10 @@ export class AgentBridgeChatView extends ItemView {
 
     const composer = this.rootEl.createDiv({ cls: "agent-bridge-composer" });
     this.attachmentEl = composer.createDiv({ cls: "agent-bridge-attachments" });
+    this.commandMenuEl = composer.createDiv({
+      cls: "agent-bridge-command-menu",
+      attr: { role: "listbox", "aria-label": strings.input.commandMenu },
+    });
     const row = composer.createDiv({ cls: "agent-bridge-composer-row" });
     this.inputEl = row.createEl("textarea", {
       cls: "agent-bridge-input",
@@ -323,6 +339,9 @@ export class AgentBridgeChatView extends ItemView {
 
     this.registerDomEvent(this.inputEl, "keydown", (event) => this.onKeydown(event));
     this.registerDomEvent(this.inputEl, "input", () => this.onInput());
+    this.registerDomEvent(this.inputEl, "blur", () => {
+      this.contentEl.win.setTimeout(() => this.hideCommandMenu(), 120);
+    });
     this.registerDomEvent(this.scrollerEl, "scroll", () => {
       this.stickToBottom = this.scrollerEl.scrollHeight - this.scrollerEl.scrollTop - this.scrollerEl.clientHeight < 80;
     });
@@ -357,6 +376,7 @@ export class AgentBridgeChatView extends ItemView {
     this.renderPermission(snapshot);
     this.renderInputs(snapshot);
     this.renderComposer(snapshot);
+    this.updateCommandMenu();
     this.renderAttachments();
     if (this.stickToBottom) this.scrollerEl.scrollTop = this.scrollerEl.scrollHeight;
   }
@@ -955,6 +975,7 @@ export class AgentBridgeChatView extends ItemView {
     const attachments = this.attachments.map((attachment) => attachment.block);
     if (!text.trim() && attachments.length === 0) return;
     this.inputEl.value = "";
+    this.hideCommandMenu();
     this.resizeInput();
     this.attachments = [];
     this.renderAttachments();
@@ -987,6 +1008,7 @@ export class AgentBridgeChatView extends ItemView {
 
   private onInput(): void {
     this.resizeInput();
+    this.updateCommandMenu();
     if (this.mentionOpen) return;
     const position = this.inputEl.selectionStart ?? this.inputEl.value.length;
     if (position !== this.inputEl.selectionEnd) return;
@@ -1046,12 +1068,95 @@ export class AgentBridgeChatView extends ItemView {
   }
 
   private onKeydown(event: KeyboardEvent): void {
-    if (event.key !== "Enter" || event.shiftKey) return;
     // Leave composition (for example Japanese IME) alone.
     if (event.isComposing || event.keyCode === 229) return;
+    if (this.commandMenuEl.classList.contains("is-visible") && this.visibleCommands.length > 0) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        this.commandMenuIndex = (this.commandMenuIndex + delta + this.visibleCommands.length) % this.visibleCommands.length;
+        this.commandMenuSignature = "";
+        this.updateCommandMenu();
+        return;
+      }
+      if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+        event.preventDefault();
+        const command = this.visibleCommands[this.commandMenuIndex];
+        if (command) this.chooseCommand(command);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        this.hideCommandMenu();
+        return;
+      }
+    }
+    if (event.key !== "Enter" || event.shiftKey) return;
     event.preventDefault();
     const command = Platform.isMacOS ? event.metaKey : event.ctrlKey;
     void this.send(command);
+  }
+
+  private commandQuery(): string | undefined {
+    if (!this.inputEl.value.startsWith("/")) return undefined;
+    const match = /^\/([^\s]*)$/.exec(this.inputEl.value);
+    return match ? match[1] ?? "" : undefined;
+  }
+
+  private updateCommandMenu(): void {
+    const state = this.controller?.current.session;
+    const query = this.commandQuery();
+    const commands = query === undefined || !state
+      ? []
+      : slashCommandsOf(state)
+          .filter((command) => command.name.toLowerCase().startsWith(query.toLowerCase()))
+          .slice(0, 8);
+    if (commands.length === 0) {
+      this.hideCommandMenu();
+      return;
+    }
+    this.visibleCommands = commands;
+    if (this.commandMenuIndex >= commands.length) this.commandMenuIndex = 0;
+    const signature = `${query}|${commands.map((command) => command.name).join(",")}|${this.commandMenuIndex}`;
+    if (signature === this.commandMenuSignature) return;
+    this.commandMenuSignature = signature;
+    this.commandMenuEl.empty();
+    commands.forEach((command, index) => {
+      const selected = index === this.commandMenuIndex;
+      const item = this.commandMenuEl.createDiv({
+        cls: `agent-bridge-command-item${selected ? " is-selected" : ""}`,
+        attr: { role: "option", "aria-selected": String(selected) },
+      });
+      const head = item.createDiv({ cls: "agent-bridge-command-head" });
+      head.createSpan({ cls: "agent-bridge-command-name", text: `/${command.name}` });
+      if (command.input?.hint) {
+        head.createSpan({ cls: "agent-bridge-command-hint", text: command.input.hint });
+      }
+      item.createDiv({ cls: "agent-bridge-command-description", text: command.description });
+      item.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        this.chooseCommand(command);
+      });
+    });
+    this.commandMenuEl.addClass("is-visible");
+  }
+
+  private hideCommandMenu(): void {
+    this.commandMenuEl.removeClass("is-visible");
+    this.commandMenuEl.empty();
+    this.commandMenuSignature = "";
+    this.commandMenuIndex = 0;
+    this.visibleCommands = [];
+  }
+
+  private chooseCommand(command: SlashCommand): void {
+    const rest = /^\/[^\s]*\s*([\s\S]*)$/.exec(this.inputEl.value)?.[1] ?? "";
+    this.inputEl.value = `/${command.name} ${rest}`;
+    this.hideCommandMenu();
+    this.inputEl.focus();
+    const position = command.name.length + 2;
+    this.inputEl.setSelectionRange(position, position);
+    this.resizeInput();
   }
 
   private resizeInput(): void {

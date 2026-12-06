@@ -276,8 +276,10 @@ export class ChatController {
         // Start from an empty state; the replay rebuilds the transcript.
         this.patch({ session: createSessionState(previous.sessionId, previous.cwd ?? this.options.cwd), replaying: true });
         try {
-          await agent.resumeSession({ sessionId: previous.sessionId, cwd: previous.cwd ?? this.options.cwd, replay: true });
+          const resumed = await agent.resumeSession({ sessionId: previous.sessionId, cwd: previous.cwd ?? this.options.cwd, replay: true });
           if (!this.replayCompleted) throw new Error("エージェントが履歴の再生を完了しませんでした。");
+          const current = this.snapshot.session;
+          if (current) this.patch({ session: { ...current, commands: resumed.commands } });
           // Unconfirmed inputs surface in the view as a resend/discard prompt.
           this.reconnectAttempt = 0;
           this.patch({ phase: "ready", replaying: false, detail: undefined, autoReconnectPending: false, autoReconnectExhausted: false, reconnectAttempt: 0 });
@@ -591,9 +593,11 @@ export class ChatController {
     this.subagents.clear();
     this.patch({ session: createSessionState(sessionId, cwd), subagents: [], replaying: true });
     try {
-      await agent.resumeSession({ sessionId, cwd, replay: true });
+      const resumed = await agent.resumeSession({ sessionId, cwd, replay: true });
       if (!this.replayCompleted) throw new Error("履歴の再生が完了しませんでした。");
-      this.patch({ replaying: false });
+      const current = this.snapshot.session;
+      if (current) this.patch({ session: { ...current, commands: resumed.commands }, replaying: false });
+      else this.patch({ replaying: false });
       return true;
     } catch {
       this.patch({ replaying: false, ...(previous ? { session: previous } : { session: undefined }) });
@@ -606,8 +610,8 @@ export class ChatController {
     if (!agent) return;
     this.subagents.clear();
     try {
-      const { sessionId } = await agent.newSession({ cwd: this.options.cwd, configOptions: this.options.configOptions });
-      this.patch({ session: createSessionState(sessionId, this.options.cwd), subagents: [] });
+      const { sessionId, commands } = await agent.newSession({ cwd: this.options.cwd, configOptions: this.options.configOptions });
+      this.patch({ session: { ...createSessionState(sessionId, this.options.cwd), commands }, subagents: [] });
       this.options.onSessionChanged?.(sessionId, this.options.cwd);
     } catch (error) {
       // For example -32000 when the agent needs the user to sign in.

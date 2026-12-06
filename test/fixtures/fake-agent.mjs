@@ -12,6 +12,11 @@ const supportsSteering = !args.has("--no-steering");
 const forgetSessions = args.has("--no-session") || args.has("--forget");
 const statePath = process.env.FAKE_AGENT_STATE;
 const log = args.has("--log") ? (line) => process.stderr.write(`${line}\n`) : () => {};
+const commands = [
+  { type: "command", name: "web", description: "Search the web", input: { type: "text", hint: "query" } },
+  { type: "command", name: "plan", description: "Create an implementation plan" },
+  { type: "skill", name: "review", description: "Review changes", path: "/tmp/review" },
+];
 
 // A test can make every new process fail immediately by creating this file.
 if (process.env.FAKE_AGENT_CRASH_FILE && existsSync(process.env.FAKE_AGENT_CRASH_FILE)) process.exit(6);
@@ -71,7 +76,7 @@ app.onRequest(acp.methods.agent.session.new, async (ctx) => {
     sessionServerId = declared.serverId;
     sessionTools = (await ctx.client.request("mcp/message", { serverId: declared.serverId, requestId: "r-list", method: "tools/list", params: { _meta: meta } })).result?.tools?.map((tool) => tool.name) ?? [];
   }
-  return { sessionId, configOptions: [], availableCommands: [] };
+  return { sessionId, configOptions: [], availableCommands: commands };
 });
 
 app.onRequest(acp.methods.agent.session.list, (ctx) => {
@@ -122,7 +127,7 @@ app.onRequest(acp.methods.agent.session.fork, (ctx) => {
     state.history.push({ ...entry, sessionId: forkedId });
   }
   save();
-  return { sessionId: forkedId, configOptions: [], availableCommands: [] };
+  return { sessionId: forkedId, configOptions: [], availableCommands: commands };
 });
 
 app.onRequest(acp.methods.agent.session.resume, async (ctx) => {
@@ -143,7 +148,7 @@ app.onRequest(acp.methods.agent.session.resume, async (ctx) => {
   // Current-state synchronization: an idle snapshot after replay, before the response.
   running = false;
   await ctx.client.notify(acp.methods.client.session.update, { sessionId, update: { sessionUpdate: "state_update", state: "idle" } });
-  return {};
+  return { availableCommands: commands };
 });
 
 app.onNotification(acp.methods.agent.session.cancel, (ctx) => {
@@ -235,6 +240,15 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
       send(ctx.client, childId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
     }
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "spawned" } });
+  } else if (message === "commands") {
+    update({
+      sessionUpdate: "available_commands_update",
+      availableCommands: [
+        { type: "command", name: "test", description: "Run the test suite" },
+        { type: "command", name: "status", description: "Show session status" },
+      ],
+    });
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "commands updated" } });
   } else if (message.startsWith("call ")) {
     const [, toolName, ...rest] = message.split(/\s+/);
     const serverId = sessionServerId;

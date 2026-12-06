@@ -49,6 +49,48 @@ export type SessionEntity = MessageEntity | ToolCallEntity | UnknownEntity;
 
 export type ForegroundState = "unknown" | "running" | "requires_action" | "idle";
 
+/** An `availableCommands` entry. `type: "command"` is a slash command. */
+export interface SlashCommandInput {
+  type: string;
+  hint?: string;
+  [key: string]: unknown;
+}
+
+export interface SlashCommand {
+  type: string;
+  name: string;
+  description: string;
+  input?: SlashCommandInput;
+  [key: string]: unknown;
+}
+
+/** Keeps the entries the agent advertised, including custom types for forwarding. */
+export function toSlashCommands(value: unknown): SlashCommand[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    if (typeof entry !== "object" || entry === null) return [];
+    const record = entry as Record<string, unknown>;
+    if (typeof record.type !== "string" || typeof record.name !== "string" || typeof record.description !== "string") return [];
+    const input = typeof record.input === "object" && record.input !== null
+      ? (record.input as SlashCommandInput)
+      : undefined;
+    return [{
+      ...record,
+      type: record.type,
+      name: record.name,
+      description: record.description,
+      ...(input ? { input } : {}),
+    }];
+  });
+}
+
+/** The entries a composer may offer as slash commands. */
+export function slashCommandsOf(state: SessionState | undefined): SlashCommand[] {
+  return (state?.commands ?? []).filter(
+    (command) => command.type === "command" && command.name.length > 0 && !/\s/.test(command.name),
+  );
+}
+
 /** A position in the session where the agent allows `session/fork`. */
 export interface SessionCursor {
   cursorId: string;
@@ -88,6 +130,8 @@ export interface SessionState {
   cwd?: string;
   /** Forkable positions reported with `cursor_update`, keyed by cursor id. */
   cursors: Record<string, SessionCursor>;
+  /** Slash commands and other entries from `availableCommands`. */
+  commands: SlashCommand[];
   /** Entities in first-seen order. An entity's timeline position never changes. */
   entities: SessionEntity[];
   foreground: ForegroundState;
@@ -107,7 +151,7 @@ export interface SessionState {
 }
 
 export function createSessionState(sessionId: string, cwd?: string): SessionState {
-  return { sessionId, ...(cwd ? { cwd } : {}), cursors: {}, entities: [], foreground: "unknown", notices: [], terminals: {}, rev: 0 };
+  return { sessionId, ...(cwd ? { cwd } : {}), cursors: {}, commands: [], entities: [], foreground: "unknown", notices: [], terminals: {}, rev: 0 };
 }
 
 /** The fork cursor directly before `messageId`, if the agent offered one. */

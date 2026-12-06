@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applySessionUpdate } from "../src/session/reducer";
-import { createSessionState, entityKey, forkCursorBefore, textOf } from "../src/session/state";
+import { createSessionState, entityKey, forkCursorBefore, slashCommandsOf, textOf } from "../src/session/state";
 
 const chunk = (sessionUpdate: string, rest: Record<string, unknown>) => ({ sessionUpdate, ...rest });
 
@@ -100,5 +100,23 @@ describe("session cursors", () => {
     state = applySessionUpdate(state, chunk("cursor_update", { cursorId: "before:t1", capabilities: null, anchor: null }));
     expect(forkCursorBefore(state, "m2")).toBeUndefined();
     expect(state.cursors["before:t1"]).toMatchObject({ messageId: undefined, canFork: false });
+  });
+});
+
+describe("slash commands", () => {
+  it("replaces the advertised list and exposes only standard commands to the composer", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("available_commands_update", {
+      availableCommands: [
+        { type: "command", name: "web", description: "Search", input: { type: "text", hint: "query" } },
+        { type: "skill", name: "review", description: "Review changes" },
+        { type: "_custom", name: "internal", description: "Custom" },
+      ],
+    }));
+    expect(state.commands.map((command) => command.name)).toEqual(["web", "review", "internal"]);
+    expect(slashCommandsOf(state).map((command) => command.name)).toEqual(["web"]);
+
+    state = applySessionUpdate(state, chunk("available_commands_update", { availableCommands: [] }));
+    expect(state.commands).toEqual([]);
   });
 });
