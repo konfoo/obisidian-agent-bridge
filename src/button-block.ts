@@ -2,6 +2,7 @@ export type TaskConfigValue = string | boolean;
 
 export interface ButtonBlockConfig {
   type: "button";
+  id?: string;
   text: string;
   prompt: string;
   title?: string;
@@ -28,6 +29,9 @@ export function parseButtonBlockConfig(value: unknown): ButtonBlockParseResult {
   if (typeof value.prompt !== "string" || value.prompt.trim().length === 0) {
     return { error: "prompt に実行する内容を指定してください。" };
   }
+  if (value.id !== undefined && (typeof value.id !== "string" || value.id.trim().length === 0)) {
+    return { error: "id は空でない文字列で指定してください。" };
+  }
 
   const workspace = parseWorkspace(value.workspace);
   if (workspace.error) return { error: workspace.error };
@@ -40,6 +44,7 @@ export function parseButtonBlockConfig(value: unknown): ButtonBlockParseResult {
   return {
     config: {
       type: "button",
+      ...(typeof value.id === "string" && value.id.trim() ? { id: value.id.trim() } : {}),
       text: value.text.trim(),
       prompt: value.prompt.trim(),
       ...(typeof value.title === "string" && value.title.trim()

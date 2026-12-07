@@ -35,6 +35,7 @@ import { type MomentLike, resolveExportDestination } from "./export-template";
 import { sessionToMarkdown, type TranscriptMeta } from "./ui/transcript";
 import { noteLinkPath, replaceWikiLinks } from "./wiki/links";
 import { AgentBridgeChatView, VIEW_TYPE_AGENT_BRIDGE } from "./ui/chat-view";
+import { TaskButtonModal } from "./ui/task-button-modal";
 import { strings } from "./ui/strings";
 
 /** The title used by `{{session}}`; falls back to the first user message. */
@@ -62,6 +63,10 @@ function folderOf(path: string): string {
   return slash > 0 ? path.slice(0, slash) : "";
 }
 
+function isTerminalTask(status: string): boolean {
+  return status === "completed" || status === "cancelled" || status === "error";
+}
+
 export default class AgentBridgePlugin extends Plugin {
   override settings: AgentBridgeSettings = DEFAULT_SETTINGS;
   /** Only written when the user enables the diagnostic log. */
@@ -70,6 +75,7 @@ export default class AgentBridgePlugin extends Plugin {
   readonly api: AgentBridgeApi;
   /** Tasks started from agent-bridge button blocks. */
   readonly tasks = new Map<string, AgentTask>();
+  private readonly blockTasks = new Map<string, AgentTask>();
   private readonly pendingTaskLeaves = new WeakMap<WorkspaceLeaf, string>();
   private readonly taskNotices = new Map<string, Notice>();
   private readonly taskNoticeSignatures = new Map<string, string>();
@@ -100,6 +106,25 @@ export default class AgentBridgePlugin extends Plugin {
 
     this.addRibbonIcon("messages-square", strings.viewTitle, () => void this.activateView());
     this.addCommand({ id: "open-chat", name: "チャットを開く", callback: () => void this.activateView() });
+    this.addCommand({
+      id: "insert-task-button",
+      name: strings.taskButton.command,
+      editorCallback: (editor) => {
+        new TaskButtonModal(this.app, {
+          defaultPrompt: editor.getSelection(),
+          onSubmit: (block) => {
+            const cursor = editor.getCursor("to");
+            const before = editor.getRange({ line: 0, ch: 0 }, cursor);
+            const prefix = before.length === 0 || before.endsWith("\n\n")
+              ? ""
+              : before.endsWith("\n")
+                ? "\n"
+                : "\n\n";
+            editor.replaceRange(`${prefix}${block}\n\n`, cursor);
+          },
+        }).open();
+      },
+    });
     this.addCommand({
       id: "new-session",
       name: "新しい会話を開始",
@@ -140,6 +165,7 @@ export default class AgentBridgePlugin extends Plugin {
     this.taskNoticeSignatures.clear();
     for (const controller of this.controllers) controller.dispose();
     this.controllers.clear();
+    this.blockTasks.clear();
     void this.diagnostic.close();
   }
 
@@ -292,15 +318,19 @@ export default class AgentBridgePlugin extends Plugin {
       return;
     }
     const config = result.config;
+    const section = ctx.getSectionInfo(el);
+    const blockKey = config.id
+      ? `${ctx.sourcePath}\u0000${config.id}`
+      : `${ctx.sourcePath}\u0000${source}\u0000${section?.lineStart ?? 0}`;
     const root = el.createDiv({ cls: "agent-bridge-button-block" });
     const button = new ButtonComponent(root).setButtonText(config.text).setCta();
     const statusEl = root.createDiv({ cls: "agent-bridge-button-block-status" });
     const component = new MarkdownRenderChild(root);
     ctx.addChild(component);
 
-    let task: AgentTask | undefined;
+    let task = this.blockTasks.get(blockKey);
     let unsubscribe: (() => void) | undefined;
-    let finished = true;
+    let finished = task ? isTerminalTask(task.state.status) : true;
 
     const render = (): void => {
       if (!task) {
@@ -337,6 +367,21 @@ export default class AgentBridgePlugin extends Plugin {
       }
     };
 
+    const attach = (next: AgentTask): void => {
+      unsubscribe?.();
+      task = next;
+      finished = isTerminalTask(next.state.status);
+      unsubscribe = next.subscribe(() => {
+        if (task === next) render();
+      });
+      void next.result.then(() => {
+        if (task === next) {
+          finished = true;
+          render();
+        }
+      });
+    };
+
     button.onClick(() => {
       void (async () => {
         if (task && !finished) {
@@ -365,18 +410,15 @@ export default class AgentBridgePlugin extends Plugin {
         }
 
         try {
-          task = this.runTask({
+          const next = this.runTask({
             prompt: config.prompt,
             title: config.title ?? config.text,
             workspace: config.workspace,
             ...(config.config ? { config: config.config } : {}),
             ...(context ? { context } : {}),
           });
-          unsubscribe = task.subscribe(() => render());
-          void task.result.then(() => {
-            finished = true;
-            render();
-          });
+          this.blockTasks.set(blockKey, next);
+          attach(next);
         } catch (error) {
           finished = true;
           task = undefined;
@@ -390,7 +432,8 @@ export default class AgentBridgePlugin extends Plugin {
       unsubscribe?.();
       unsubscribe = undefined;
     });
-    render();
+    if (task) attach(task);
+    else render();
   }
 
   private renderButtonBlockError(el: HTMLElement, message: string): void {

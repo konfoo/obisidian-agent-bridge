@@ -279,5 +279,9 @@ config:
 ```
 ````
 
+The command “タスクボタンを作成” inserts a button block with an automatically
+generated `id`. The ID is written once at authoring time; the plugin never
+rewrites the note when the task runs.
+
 See the main README for the block options. Button blocks use the same task
 pipeline and the same `mode` / `collaboration_mode` restrictions.

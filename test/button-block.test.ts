@@ -5,6 +5,7 @@ describe("agent-bridge button block", () => {
   it("parses a button block", () => {
     const result = parseButtonBlockConfig({
       type: "button",
+      id: "daily-calendar",
       text: " 予定ノートを作成 ",
       prompt: " 今日の予定をまとめる ",
       title: " Google Calendar ",
@@ -14,6 +15,7 @@ describe("agent-bridge button block", () => {
     expect(result).toEqual({
       config: {
         type: "button",
+        id: "daily-calendar",
         text: "予定ノートを作成",
         prompt: "今日の予定をまとめる",
         title: "Google Calendar",
