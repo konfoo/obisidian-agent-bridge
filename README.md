@@ -57,7 +57,7 @@ Agent Bridge は ACP v2 を stdio で話すエージェントを別プロセス�
 
 認証について:
 
-- **ChatGPT / SSO**: 既存の Codex のログインを使用します。SSO の対話ログインをプラグイン内から開始することはできません。Codex CLI などで事前にログインしてください
+- **ChatGPT / SSO**: プラグインはログイン操作を行いません。Codex CLI などで事前にログインした状態を使用し、接続テストでは `auth/status` の結果だけを表示します
 - **API キー**: 設定の「Codex API キー」を使います。`CODEX_API_KEY` としてエージェントに渡されます
 - **その他の環境変数**: `OPENAI_API_KEY`、`MODEL_PROVIDER`、`CODEX_CONFIG` などは Advanced の「環境変数」で指定できます
 - 接続テストは `auth/status` も確認し、ログイン済み・未ログイン・認証不要を表示します
