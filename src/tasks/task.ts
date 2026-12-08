@@ -5,9 +5,15 @@ import { textOf, type ContentBlock, type SessionState } from "../session/state";
 
 export type TaskStatus = "starting" | "running" | "waiting" | "completed" | "cancelled" | "error";
 
+export type TaskPresentation = "tab" | "on-demand";
+export type TaskNotifyMode = "always" | "when-hidden" | "none";
+
 export interface TaskRequest {
   prompt: string;
   title?: string;
+  owner?: string;
+  presentation?: TaskPresentation;
+  notify?: TaskNotifyMode;
   workspace?: "configured" | "vault" | { cwd: string };
   /** The note hosting the button, captured when the task is requested. */
   context?: { path: string; text: string };
@@ -36,11 +42,21 @@ export interface TaskPendingAction {
   message?: string;
 }
 
+export interface TaskToolState {
+  id: string;
+  title: string;
+  kind?: string;
+  status?: string;
+}
+
 export interface TaskSnapshot {
   id: string;
   title?: string;
+  owner?: string;
+  presentation: TaskPresentation;
   status: TaskStatus;
   sessionId?: string;
+  currentTool?: TaskToolState;
   pending?: TaskPendingAction;
   error?: string;
 }
@@ -66,10 +82,12 @@ export class AgentTask {
   private readonly listeners = new Set<(snapshot: TaskSnapshot) => void>();
   private unsubscribe?: () => void;
   private leaf?: WorkspaceLeaf;
+  private openingView?: Promise<void>;
   private started = false;
   private sent = false;
   private turnStarted = false;
   private finished = false;
+  private cancelRequested = false;
   private readonly configApplied: Record<string, string | boolean> = {};
   private readonly configIgnored: string[] = [];
   private resolveResult!: (result: TaskResult) => void;
@@ -78,12 +96,23 @@ export class AgentTask {
     readonly id: string,
     readonly request: TaskRequest,
     readonly controller: ChatController,
+    private readonly openView?: (taskId: string) => Promise<void>,
   ) {
-    this.snapshot = { id, title: request.title, status: "starting" };
+    this.snapshot = {
+      id,
+      title: request.title,
+      ...(request.owner ? { owner: request.owner } : {}),
+      presentation: request.presentation ?? "tab",
+      status: "starting",
+    };
     this.result = new Promise((resolve) => {
       this.resolveResult = resolve;
     });
     this.unsubscribe = this.controller.subscribe((snapshot) => this.onSnapshot(snapshot));
+  }
+
+  get isStarted(): boolean {
+    return this.started;
   }
 
   get state(): TaskSnapshot {
@@ -100,13 +129,17 @@ export class AgentTask {
     this.leaf = leaf;
   }
 
+  detachView(leaf: WorkspaceLeaf): void {
+    if (this.leaf === leaf) this.leaf = undefined;
+  }
+
   /** Whether the task's chat tab is the one the user is looking at. */
   isActive(): boolean {
     return this.leaf ? this.leaf.view.app.workspace.activeLeaf === this.leaf : false;
   }
 
   async start(): Promise<void> {
-    if (this.started || this.finished) return;
+    if (this.started || this.finished || this.controller.isDisposed) return;
     this.started = true;
     try {
       await this.controller.start();
@@ -135,25 +168,41 @@ export class AgentTask {
       // promise resolves, and the idle snapshot must still be recognized.
       this.sent = true;
       await this.controller.send(prompt, blocks, { label: this.request.title ?? "Agent Bridge task" });
-      if (this.snapshot.status === "starting") this.update({ status: "running" });
+      if (!this.finished && this.snapshot.status === "starting") this.update({ status: "running" });
     } catch (error) {
       this.finish("error", describeError(error));
     }
   }
 
   async focus(): Promise<void> {
-    if (!this.leaf) return;
-    const workspace = this.leaf.view.app.workspace;
-    await workspace.revealLeaf(this.leaf);
-    workspace.setActiveLeaf(this.leaf, { focus: true });
+    if (this.controller.isDisposed) return;
+    if (this.leaf) {
+      const workspace = this.leaf.view.app.workspace;
+      await workspace.revealLeaf(this.leaf);
+      workspace.setActiveLeaf(this.leaf, { focus: true });
+      return;
+    }
+    if (!this.openView) return;
+    if (!this.openingView) {
+      this.openingView = this.openView(this.id).finally(() => {
+        this.openingView = undefined;
+      });
+    }
+    await this.openingView;
   }
 
   async cancel(): Promise<void> {
     if (this.finished) return;
+    this.cancelRequested = true;
     try {
       await this.controller.cancel();
     } catch (error) {
       this.finish("error", describeError(error));
+    } finally {
+      // An explicit cancel ends the task even if the agent does not report an
+      // idle state. Without a view there is nobody left to use the session.
+      if (!this.finished) this.finish("cancelled");
+      if (!this.leaf) this.controller.dispose();
     }
   }
 
@@ -219,14 +268,17 @@ export class AgentTask {
         : snapshot.session?.foreground === "requires_action"
           ? { kind: "permission" }
           : undefined;
+    const currentTool = toolOf(snapshot.session);
 
     if (pending) {
       const changed = this.snapshot.status !== "waiting"
-        || JSON.stringify(this.snapshot.pending) !== JSON.stringify(pending);
+        || JSON.stringify(this.snapshot.pending) !== JSON.stringify(pending)
+        || JSON.stringify(this.snapshot.currentTool) !== JSON.stringify(currentTool);
       if (changed) {
         this.update({
           status: "waiting",
           sessionId: snapshot.session?.sessionId,
+          currentTool,
           pending,
         });
       }
@@ -234,16 +286,28 @@ export class AgentTask {
     }
     if (snapshot.session?.foreground === "running") {
       this.turnStarted = true;
-      if (this.snapshot.status !== "running") {
-        this.update({ status: "running", sessionId: snapshot.session.sessionId, pending: undefined });
+      const changed = this.snapshot.status !== "running"
+        || JSON.stringify(this.snapshot.currentTool) !== JSON.stringify(currentTool);
+      if (changed) {
+        this.update({
+          status: "running",
+          sessionId: snapshot.session.sessionId,
+          currentTool,
+          pending: undefined,
+        });
       }
       return;
     }
     if (snapshot.session?.foreground === "idle" && this.sent && (this.turnStarted || snapshot.session.stopReason)) {
       const stopReason = snapshot.session.stopReason;
-      const status = stopReason === "cancelled" ? "cancelled" : stopReason === "error" ? "error" : "completed";
+      const status = this.cancelRequested
+        ? "cancelled"
+        : stopReason === "cancelled" ? "cancelled" : stopReason === "error" ? "error" : "completed";
       this.finish(status, snapshot.session.error?.message);
       return;
+    }
+    if (this.snapshot.currentTool && JSON.stringify(this.snapshot.currentTool) !== JSON.stringify(currentTool)) {
+      this.update({ currentTool });
     }
     if (snapshot.phase === "error" && this.snapshot.status !== "error") {
       this.finish("error", snapshot.detail);
@@ -281,6 +345,7 @@ export class AgentTask {
     this.update({
       status,
       pending: undefined,
+      currentTool: undefined,
       ...(result.sessionId ? { sessionId: result.sessionId } : {}),
       ...(error ? { error } : {}),
     });
@@ -295,4 +360,18 @@ function finalAssistantText(session: SessionState | undefined): string {
   );
   const last = messages[messages.length - 1];
   return last && last.kind === "message" ? textOf(last.content).trim() : "";
+}
+
+function toolOf(session: SessionState | undefined): TaskToolState | undefined {
+  if (!session) return undefined;
+  const active = [...session.entities].reverse().find(
+    (entity) => entity.kind === "tool_call" && (entity.status === "pending" || entity.status === "in_progress"),
+  );
+  if (!active || active.kind !== "tool_call") return undefined;
+  return {
+    id: active.id,
+    title: active.title?.trim() || "Tool",
+    ...(active.toolKind ? { kind: active.toolKind } : {}),
+    ...(active.status ? { status: active.status } : {}),
+  };
 }

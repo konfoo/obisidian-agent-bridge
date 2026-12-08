@@ -1,9 +1,12 @@
 # Agent Bridge Plugin API
 
 Agent Bridge exposes a small, versioned API so other Obsidian plugins and
-scripts can start agent tasks and observe their progress. Tasks run in their own
-chat tabs in the right sidebar, and permission or elicitation prompts are
-answered in those tabs.
+scripts can start agent tasks, observe their progress, and open the same
+conversation when the user needs to act.
+
+Tasks can run in a chat tab (`presentation: "tab"`) or without a tab
+(`presentation: "on-demand"`). With on-demand tasks, the calling plugin owns the
+task UI and Agent Bridge only provides execution, state, and the API handle.
 
 ## Version
 
@@ -57,12 +60,14 @@ export interface AgentBridgeApi {
     workspaceOverride: true;
     taskConfig: true;
     multipleTasks: true;
+    onDemandTasks: true;
   };
 
   runTask(request: AgentBridgeTaskRequest): Promise<AgentBridgeTaskHandle>;
   getTask(taskId: string): AgentBridgeTaskHandle | undefined;
-  listTasks(): AgentBridgeTaskHandle[];
+  listTasks(owner?: string): AgentBridgeTaskHandle[];
   cancelTask(taskId: string): Promise<void>;
+  cancelTasksByOwner(owner: string): Promise<void>;
 }
 ```
 
@@ -75,6 +80,9 @@ const task = await api.runTask({
     Calendar/2026-12-07.md を作成してください。
   `,
   title: "今日の予定ノート",
+  owner: "google-calendar",
+  presentation: "on-demand",
+  notify: "none",
   workspace: "vault",
   config: {
     model: "gpt-6-luna",
@@ -87,18 +95,42 @@ const task = await api.runTask({
 });
 ```
 
-`runTask()` returns after the task tab has been requested. Rendering and agent
-startup continue asynchronously. Use the returned handle to observe progress.
+`runTask()` returns after the task has been requested. For `tab` tasks, this
+means the task tab has been requested; for `on-demand` tasks, the agent starts
+headless. Rendering and agent startup continue asynchronously. Use the returned
+handle to observe progress.
 
 ### Request fields
 
 | Field | Required | Description |
 | --- | --- | --- |
 | `prompt` | Yes | Instruction for the agent. Must be non-empty. |
-| `title` | No | Task and tab title. |
+| `title` | No | Task and tab title. Used in notices and tab labels. |
+| `owner` | No | Calling plugin ID, used for owner-scoped listing and cleanup. |
+| `presentation` | No | `tab` (default) or `on-demand`. |
+| `notify` | No | `always`, `when-hidden` (default), or `none`. |
 | `workspace` | No | `configured` (default), `vault`, or `{ cwd: "/abs/path" }`. |
 | `config` | No | ACP `configOptions` overrides for this task only. |
 | `metadata` | No | Caller-owned data returned on the handle and result. |
+
+### Presentation
+
+| Value | Behavior |
+| --- | --- |
+| `tab` | Opens a task chat tab in the right sidebar and starts there. |
+| `on-demand` | Starts without opening a tab. Nothing is shown until you call `focus()` or Agent Bridge shows a waiting notice. |
+
+Omitting `presentation` keeps the original behavior (`tab`). Note button blocks
+and existing callers therefore continue to open a tab.
+
+For `tab` tasks, closing the task tab cancels the task, as before.
+
+For `on-demand` tasks:
+
+- The task keeps running when no tab is open.
+- `focus()` opens the same conversation in a new tab.
+- Closing that tab detaches the view but does not cancel the task.
+- Only `cancel()` / `cancelTask()` stop it.
 
 ### Config options
 
@@ -151,8 +183,16 @@ unsubscribe();
 export interface AgentBridgeTaskState {
   taskId: string;
   title?: string;
+  owner?: string;
+  presentation: "tab" | "on-demand";
   status: "starting" | "running" | "waiting" | "completed" | "cancelled" | "error";
   sessionId?: string;
+  currentTool?: {
+    id: string;
+    title: string;
+    kind?: string;
+    status?: string;
+  };
   pending?: {
     kind: "permission" | "elicitation";
     title?: string;
@@ -162,9 +202,25 @@ export interface AgentBridgeTaskState {
 }
 ```
 
-`subscribe()` immediately calls the listener with the current state. `waiting`
-means the user must respond in the task's chat tab. The API never answers
-permissions or elicitations.
+`subscribe()` immediately calls the listener with the current state and returns
+an unsubscribe function. Calling the returned function more than once is safe.
+
+Notifications are sent only when the state changes:
+
+- `status`
+- `currentTool`
+- `pending`
+- `error`
+
+Streaming assistant text and tool output chunks do not emit state changes. This
+keeps the API cheap for callers that display a status line or a small badge.
+
+`currentTool` describes the tool that is currently pending or in progress. It is
+cleared when the task finishes or no tool is active. `status: "waiting"` means
+the user must answer a permission or elicitation in the task's chat.
+
+The API never approves permissions or answers questions by itself. Call
+`focus()` so the user can respond in the chat.
 
 ### Result
 
@@ -185,38 +241,99 @@ export interface AgentBridgeTaskResult {
 }
 ```
 
-`result` resolves for task failures as well. It rejects only if the caller
-ignores the promise contract or the handle is used after the plugin unloads.
-`runTask()` itself rejects for invalid requests or startup failures.
+`result` resolves for task failures as well. `runTask()` itself rejects for
+invalid requests or startup failures.
+
+After an `on-demand` task completes, `focus()` still opens the same
+conversation. Any further messages typed there are normal chat messages and do
+not change the task result.
 
 ### Focus and cancel
 
 ```ts
-await task.focus(); // reveal and activate the task's sidebar tab
-await task.cancel(); // ask the agent to stop
+await task.focus(); // reveal the tab, opening it if necessary
+await task.cancel(); // stop the task
 ```
 
-Closing the task's chat tab cancels the task.
+`focus()` is safe to call repeatedly:
+
+- If the task's tab is already open, it is revealed and focused.
+- If no tab is open, the same controller and session are attached to a new tab.
+- The initial prompt is not sent again.
+- Concurrent calls do not open multiple tabs.
+
+For an `on-demand` task, closing the focused tab leaves the task running. The
+calling plugin can show its own UI and call `focus()` again later.
+
+Cancelling also dismisses any pending permission or elicitation.
+
+## Owner-based management
+
+Use `owner` to namespace tasks by calling plugin.
+
+```ts
+const task = await api.runTask({
+  prompt: "...",
+  owner: "google-calendar",
+  presentation: "on-demand",
+  notify: "none",
+});
+```
+
+- `listTasks(owner)` returns only that owner's tasks.
+- `listTasks()` returns all tasks.
+- `cancelTasksByOwner(owner)` cancels every task with that owner.
+
+Recommended cleanup in the calling plugin:
+
+```ts
+override async onunload() {
+  await host?.api?.cancelTasksByOwner("google-calendar");
+}
+```
+
+Agent Bridge also watches the owner plugin while it has tasks. If the owner
+plugin disappears from Obsidian's plugin registry (disabled, unloaded, or
+removed), its tasks are cancelled automatically. A task started with an
+unregistered owner ID is not watched.
+
+Agent Bridge's own task UI and notices are not a task list. Callers that use
+`on-demand` are responsible for displaying their own tasks and state.
+
+## Notifications
+
+When a task needs user action, Agent Bridge can show a persistent notice with
+the task title and a "タスクを開く" button. Clicking it calls `focus()`.
+
+`notify` controls this safety net only; it does not affect `subscribe()`.
+
+| Value | Behavior |
+| --- | --- |
+| `always` | Show a notice whenever the task is waiting. |
+| `when-hidden` | Show a notice only when the task's chat is not the active view. Default. |
+| `none` | Never show an Agent Bridge notice. |
+
+Use `none` when the calling plugin already displays "waiting" in its own UI. Use
+`when-hidden` when the caller has no UI of its own, or only displays it while a
+note is open.
+
+If multiple tasks are waiting, each has its own notice.
 
 ## Multiple tasks
 
-Each call to `runTask()` opens a new chat tab in the right sidebar. Tasks have
-independent sessions, controllers, and config overrides.
+Each call to `runTask()` creates an independent session, controller, and config
+override. Multiple `tab` tasks each open their own tab in the right sidebar.
 
 ```ts
 const tasks = await Promise.all([
   api.runTask({ prompt: "Task A", title: "A" }),
-  api.runTask({ prompt: "Task B", title: "B" }),
+  api.runTask({ prompt: "Task B", title: "B", presentation: "on-demand" }),
 ]);
 
 for (const task of tasks) {
   task.subscribe((state) => console.log(task.id, state.status));
 }
 ```
-
-When a task needs user action, Agent Bridge shows a persistent notice containing
-the task title and a "タスクを開く" button. Clicking it reveals the corresponding
-tab. If multiple tasks are waiting, each has its own notice.
 
 ## Errors
 
@@ -238,50 +355,28 @@ Codes:
 
 | Code | Meaning |
 | --- | --- |
-| `invalid-request` | Missing prompt, invalid config, unknown task ID. |
+| `invalid-request` | Missing prompt, invalid presentation/notify/owner, invalid config, unknown task ID. |
 | `failed` | The task view or controller could not be started. |
 | `unavailable` | Reserved for a host that is not loaded. |
 
 ## Security and UX
 
 - The API does not auto-approve tool calls or elicitations.
-- Permissions and questions always appear in the task's chat tab.
+- Permissions and questions always appear in the task's chat tab. Call
+  `focus()` when `status` becomes `waiting`.
 - A note button block is untrusted Markdown: it can contain a prompt. Review
   shared notes before clicking.
 - A task can request `workspace: "vault"`. This gives the agent access to the
   vault for that task only; the global setting is unchanged.
 - `mode` and `collaboration_mode` are locked to defaults for tasks.
-- Closing the task tab cancels the task.
+- `on-demand` tasks keep running without a visible tab. The calling plugin is
+  responsible for showing that they exist and for cancelling them when no
+  longer needed.
+- Closing a `tab` task's chat tab cancels the task.
+- Closing an `on-demand` task's chat tab only detaches the view.
 - The API exposes no raw `ChatController` or view internals.
 
 ## Compatibility
 
 - `version: 1` is the current public contract.
 - Additive fields may be added without changing the version.
-- Consumers should ignore unknown fields.
-- Consumers should check `api.version` and handle `AgentBridgeApiError`.
-- The API is available while the Agent Bridge plugin is enabled.
-
-## Button blocks
-
-Note authors can start the same kind of task without writing plugin code:
-
-````md
-```agent-bridge
-type: button
-text: 今日の予定ノートを作成
-prompt: |
-  Google Calendar の今日の予定と会議 URL をまとめて、
-  Calendar/2026-12-07.md を作成してください。
-workspace: vault
-config:
-  model: gpt-6-luna
-```
-````
-
-The command “タスクボタンを作成” inserts a button block with an automatically
-generated `id`. The ID is written once at authoring time; the plugin never
-rewrites the note when the task runs.
-
-See the main README for the block options. Button blocks use the same task
-pipeline and the same `mode` / `collaboration_mode` restrictions.

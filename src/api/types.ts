@@ -1,12 +1,20 @@
 export const AGENT_BRIDGE_API_VERSION = 1 as const;
 
 export type AgentBridgeTaskConfigValue = string | boolean;
+export type AgentBridgeTaskPresentation = "tab" | "on-demand";
+export type AgentBridgeTaskNotifyMode = "always" | "when-hidden" | "none";
 
 export interface AgentBridgeTaskRequest {
   /** The instruction for the agent. Required and non-empty. */
   prompt: string;
   /** Display name for the task and its chat tab. */
   title?: string;
+  /** Identifier of the calling plugin, used for owner-based cleanup. */
+  owner?: string;
+  /** tab (default) opens a chat tab; on-demand starts without a tab. */
+  presentation?: AgentBridgeTaskPresentation;
+  /** Controls Agent Bridge's waiting notices. Default: when-hidden. */
+  notify?: AgentBridgeTaskNotifyMode;
   /**
    * configured: use Agent Bridge's workspace settings.
    * vault: use the vault root.
@@ -36,11 +44,21 @@ export interface AgentBridgeTaskPendingAction {
   message?: string;
 }
 
+export interface AgentBridgeTaskToolState {
+  id: string;
+  title: string;
+  kind?: string;
+  status?: string;
+}
+
 export interface AgentBridgeTaskState {
   taskId: string;
   title?: string;
+  owner?: string;
+  presentation: AgentBridgeTaskPresentation;
   status: AgentBridgeTaskStatus;
   sessionId?: string;
+  currentTool?: AgentBridgeTaskToolState;
   pending?: AgentBridgeTaskPendingAction;
   error?: string;
 }
@@ -81,6 +99,7 @@ export interface AgentBridgeApiCapabilities {
   workspaceOverride: true;
   taskConfig: true;
   multipleTasks: true;
+  onDemandTasks: true;
 }
 
 export interface AgentBridgeApi {
@@ -88,8 +107,9 @@ export interface AgentBridgeApi {
   readonly capabilities: AgentBridgeApiCapabilities;
   runTask(request: AgentBridgeTaskRequest): Promise<AgentBridgeTaskHandle>;
   getTask(taskId: string): AgentBridgeTaskHandle | undefined;
-  listTasks(): AgentBridgeTaskHandle[];
+  listTasks(owner?: string): AgentBridgeTaskHandle[];
   cancelTask(taskId: string): Promise<void>;
+  cancelTasksByOwner(owner: string): Promise<void>;
 }
 
 export type AgentBridgeApiErrorCode =

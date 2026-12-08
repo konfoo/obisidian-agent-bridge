@@ -484,6 +484,10 @@ export class ChatController {
     }, delay);
   }
 
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
   subscribe(listener: (snapshot: ChatSnapshot) => void): () => void {
     this.listeners.add(listener);
     listener(this.snapshot);
@@ -584,6 +588,9 @@ export class ChatController {
   async cancel(): Promise<void> {
     const session = this.snapshot.session;
     if (!session || !this.agent) return;
+    // A pending permission or elicitation blocks the agent from finishing the
+    // turn. Cancel those requests first so the agent can process the cancel.
+    this.rejectPending();
     try {
       await this.agent.cancel(session.sessionId);
     } catch (error) {

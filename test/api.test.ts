@@ -16,6 +16,20 @@ describe("public API request validation", () => {
     expect(validateTaskRequest({ prompt: "  " })).toBe("prompt に実行する内容を指定してください。");
   });
 
+  it("accepts presentation, notify and owner", () => {
+    expect(validateTaskRequest({
+      prompt: "x",
+      owner: "google-calendar",
+      presentation: "on-demand",
+      notify: "none",
+    })).toBeUndefined();
+  });
+
+  it("rejects invalid presentation and notify values", () => {
+    expect(validateTaskRequest({ prompt: "x", presentation: "background" as never })).toBe("presentation は tab または on-demand を指定してください。");
+    expect(validateTaskRequest({ prompt: "x", notify: "silent" as never })).toBe("notify は always、when-hidden、none のいずれかを指定してください。");
+  });
+
   it("rejects mode and collaboration_mode overrides", () => {
     expect(validateTaskRequest({ prompt: "x", config: { mode: "agent" } })).toBe("mode はタスクでは変更できません。");
     expect(validateTaskRequest({ prompt: "x", config: { collaboration_mode: "plan" } })).toBe("collaboration_mode はタスクでは変更できません。");

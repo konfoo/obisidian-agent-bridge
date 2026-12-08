@@ -19,6 +19,7 @@ const CAPABILITIES: AgentBridgeApiCapabilities = {
   workspaceOverride: true,
   taskConfig: true,
   multipleTasks: true,
+  onDemandTasks: true,
 };
 
 /** The versioned public API exposed by the Agent Bridge plugin instance. */
@@ -36,6 +37,9 @@ export class AgentBridgeApiHost implements AgentBridgeApi {
       const task = this.plugin.runTask({
         prompt: request.prompt.trim(),
         ...(request.title !== undefined ? { title: request.title } : {}),
+        ...(request.owner !== undefined ? { owner: request.owner.trim() } : {}),
+        ...(request.presentation !== undefined ? { presentation: request.presentation } : {}),
+        ...(request.notify !== undefined ? { notify: request.notify } : {}),
         ...(request.workspace !== undefined ? { workspace: request.workspace } : {}),
         ...(request.config !== undefined ? { config: request.config } : {}),
       });
@@ -50,14 +54,23 @@ export class AgentBridgeApiHost implements AgentBridgeApi {
     return task ? this.handleFor(task) : undefined;
   }
 
-  listTasks(): AgentBridgeTaskHandle[] {
-    return [...this.plugin.tasks.values()].map((task) => this.handleFor(task));
+  listTasks(owner?: string): AgentBridgeTaskHandle[] {
+    return [...this.plugin.tasks.values()]
+      .filter((task) => owner === undefined || task.request.owner === owner)
+      .map((task) => this.handleFor(task));
   }
 
   async cancelTask(taskId: string): Promise<void> {
     const task = this.plugin.tasks.get(taskId);
     if (!task) throw new AgentBridgeApiError("invalid-request", `タスク ${taskId} はありません。`);
     await task.cancel();
+  }
+
+  async cancelTasksByOwner(owner: string): Promise<void> {
+    if (typeof owner !== "string" || owner.trim().length === 0) {
+      throw new AgentBridgeApiError("invalid-request", "owner は空でない文字列で指定してください。");
+    }
+    await this.plugin.cancelTasksByOwner(owner);
   }
 
   private handleFor(task: AgentTask, metadata?: Record<string, unknown>): AgentBridgeTaskHandle {
@@ -104,8 +117,11 @@ function mapState(state: TaskSnapshot): AgentBridgeTaskState {
   return {
     taskId: state.id,
     ...(state.title !== undefined ? { title: state.title } : {}),
+    ...(state.owner !== undefined ? { owner: state.owner } : {}),
+    presentation: state.presentation,
     status: state.status,
     ...(state.sessionId !== undefined ? { sessionId: state.sessionId } : {}),
+    ...(state.currentTool !== undefined ? { currentTool: state.currentTool } : {}),
     ...(state.pending !== undefined ? { pending: state.pending } : {}),
     ...(state.error !== undefined ? { error: state.error } : {}),
   };

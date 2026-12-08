@@ -211,7 +211,7 @@ export class AgentBridgeChatView extends ItemView {
       this.controller = task.controller;
       this.unsubscribe = task.controller.subscribe((snapshot) => this.scheduleRender(snapshot));
       task.attachView(this.leaf);
-      await task.start();
+      if (!task.isStarted) await task.start();
       return;
     }
 
@@ -227,8 +227,15 @@ export class AgentBridgeChatView extends ItemView {
     this.frame = 0;
     this.timer = 0;
     this.unsubscribe?.();
-    if (this.taskId) this.plugin.tasks.get(this.taskId)?.viewClosed();
-    this.controller?.dispose();
+    const task = this.taskId ? this.plugin.tasks.get(this.taskId) : undefined;
+    if (this.taskId) this.plugin.detachTaskLeaf(this.taskId, this.leaf);
+    task?.detachView(this.leaf);
+    if (task?.request.presentation === "on-demand") {
+      this.plugin.syncTaskNotices();
+    } else {
+      task?.viewClosed();
+      this.controller?.dispose();
+    }
     this.controller = undefined;
   }
 

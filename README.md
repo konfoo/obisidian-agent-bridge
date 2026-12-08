@@ -22,6 +22,7 @@ Obsidian の中で ACP (Agent Client Protocol) v2 対応のエージェント（
 - 画像の添付（ファイル選択またはクリップボード貼り付け）。Obsidian の添付ファイル設定に従って保存し、2048px に縮小して送信します
 - エージェントが公開するセッション設定（モード、モデル、推論の強さ、fast mode など）を入力欄の下のセレクターで切り替えられます
 - `agent-bridge` コードブロックで、ノート内にタスク実行ボタンを埋め込めます。コマンドから ID 付きで作成できます
+- 外部プラグイン API からタスクを開始し、状態購読・結果取得・中止ができます。タブを開かない `on-demand`、必要時の `focus()`、確認待ち通知の制御に対応します
 - 接続が切れたときの再接続と会話の復元。送信済みか不明な指示は、再送するか取り消すかを選べます
 
 ## 開発
@@ -112,15 +113,23 @@ const host = (this.app as unknown as {
 const task = await host?.api?.runTask({
   prompt: "今日の予定ノートを作成してください",
   title: "予定ノート",
+  owner: "google-calendar",
+  presentation: "on-demand",
+  notify: "none",
   workspace: "vault",
   config: { model: "gpt-6-luna" },
 });
 ```
 
 - `plugin.api` と `window.agentBridgeApi` の2経路で公開します
-- 複数タスクを同時に開始できます
-- `task.subscribe()` で進捗、`task.result` で結果を取得します
-- 権限要求・質問はタスクのチャットタブで応答します
+- `presentation: "tab"`（既定）はタブを開いて開始し、`"on-demand"` はタブなしで開始します
+- `task.focus()` で、タブがなくても同じ会話を開けます。`on-demand` ではタブを閉じても処理が続きます
+- `task.subscribe()` は `status`、`currentTool`、`pending` の変化だけを通知します。本文のストリーミングでは通知しません
+- `task.result` で結果を取得し、`task.cancel()` で中止します
+- `owner` で呼び出し元プラグインごとにタスクを識別し、`listTasks(owner)` と `cancelTasksByOwner(owner)` で管理できます
+- `notify` で確認待ち通知を制御できます（`always` / `when-hidden` / `none`、既定は `when-hidden`）
+- 個々のタスクの表示・状態 UI は呼び出し側プラグインの責務です。Agent Bridge は実行と API handle を管理します
+- 権限要求・質問は、`focus()` で開いたタスクのチャットで応答します
 - タスクの `mode` / `collaboration_mode` は設定デフォルトに固定されます
 
 詳細は [docs/API.md](docs/API.md) を参照してください。
@@ -204,7 +213,7 @@ src/
 - Markdown の書き出し先は Vault 内のフォルダーです。既定は `Agent Bridge` で、設定から変更できます。フォルダーとファイル名には `{{date}}`、`{{date:YYYY-MM-DD}}`、`{{date+1d:...}}`、`{{date<startOf=week>:...}}`、`{{session}}` を使えます。
 - 同じセッションの再エクスポートは既存ノートを更新します。設定のフォルダーやファイル名を変えても、既存セッションの保存先は変わりません。
 - ノート内のタスクボタンは、コードブロックの `prompt` をそのまま実行します。共有ノートなどでは、内容を確認してから押してください。
-- タスク用のチャットタブを閉じると、そのタスクはキャンセル扱いになります。
+- `tab` のタスク用チャットタブを閉じると、そのタスクはキャンセル扱いになります。API の `on-demand` タスクは、タブを閉じても処理が続き、`cancel()` でのみ中止されます。
 - タスクでは `mode` と `collaboration_mode` を変更できません。設定のデフォルト値が使われます。
 - ノート参照は `[[folder/Note]]` に正規化して書き出します。直接添付した画像は `![[path]]` として書き出します。
 - ノート内の画像は深さ1だけ収集します。画像は合計10枚・base64後16MBまでで、超えた分は省略して通知します。

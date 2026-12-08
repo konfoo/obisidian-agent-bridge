@@ -9,6 +9,24 @@ export function validateTaskRequest(request: AgentBridgeTaskRequest): string | u
   if (request.title !== undefined && typeof request.title !== "string") {
     return "title は文字列で指定してください。";
   }
+  if (request.owner !== undefined && (typeof request.owner !== "string" || request.owner.trim().length === 0)) {
+    return "owner は空でない文字列で指定してください。";
+  }
+  if (
+    request.presentation !== undefined
+    && request.presentation !== "tab"
+    && request.presentation !== "on-demand"
+  ) {
+    return "presentation は tab または on-demand を指定してください。";
+  }
+  if (
+    request.notify !== undefined
+    && request.notify !== "always"
+    && request.notify !== "when-hidden"
+    && request.notify !== "none"
+  ) {
+    return "notify は always、when-hidden、none のいずれかを指定してください。";
+  }
   if (request.metadata !== undefined && (typeof request.metadata !== "object" || request.metadata === null || Array.isArray(request.metadata))) {
     return "metadata はオブジェクトで指定してください。";
   }

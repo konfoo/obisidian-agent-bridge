@@ -76,11 +76,14 @@ export default class AgentBridgePlugin extends Plugin {
   /** Tasks started from agent-bridge button blocks. */
   readonly tasks = new Map<string, AgentTask>();
   private readonly blockTasks = new Map<string, AgentTask>();
+  private readonly taskLeaves = new Map<string, WorkspaceLeaf>();
   private readonly pendingTaskLeaves = new WeakMap<WorkspaceLeaf, string>();
   private readonly taskNotices = new Map<string, Notice>();
   private readonly taskNoticeSignatures = new Map<string, string>();
 
   private readonly controllers = new Set<ChatController>();
+  private ownerWatchTimer?: number;
+  private ownerWatcherRegistered = false;
   private autoExporting = false;
   private readonly autoExportQueue = new Set<ChatController>();
 
@@ -102,7 +105,7 @@ export default class AgentBridgePlugin extends Plugin {
 
     this.registerView(VIEW_TYPE_AGENT_BRIDGE, (leaf: WorkspaceLeaf) => new AgentBridgeChatView(leaf, this));
     this.registerMarkdownCodeBlockProcessor("agent-bridge", (source, el, ctx) => this.renderButtonBlock(source, el, ctx));
-    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.syncAllTaskNotices()));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.syncTaskNotices()));
 
     this.addRibbonIcon("messages-square", strings.viewTitle, () => void this.activateView());
     this.addCommand({ id: "open-chat", name: "チャットを開く", callback: () => void this.activateView() });
@@ -249,7 +252,7 @@ export default class AgentBridgePlugin extends Plugin {
     return controller;
   }
 
-  /** Starts a task in a new chat tab. Used by agent-bridge button blocks. */
+  /** Starts a task, either in a chat tab or headless (on-demand). */
   runTask(request: TaskRequest): AgentTask {
     const id = crypto.randomUUID();
     const controller = this.createChatController({
@@ -259,14 +262,75 @@ export default class AgentBridgePlugin extends Plugin {
       autoExport: false,
       lockedConfig: TASK_LOCKED_CONFIG,
     });
-    const task = new AgentTask(id, request, controller);
+    const task = new AgentTask(id, request, controller, (taskId) => this.openTaskView(taskId));
     this.tasks.set(id, task);
     task.subscribe((state) => this.syncTaskNotice(task, state));
-    void this.openTaskView(id).catch((error) => {
-      task.fail(error instanceof Error ? error.message : String(error));
-      controller.dispose();
-    });
+    if ((request.presentation ?? "tab") === "on-demand") {
+      void task.start();
+    } else {
+      void this.openTaskView(id).catch((error) => {
+        task.fail(error instanceof Error ? error.message : String(error));
+        controller.dispose();
+      });
+    }
+    this.watchOwner(request.owner);
     return task;
+  }
+
+  async cancelTasksByOwner(owner: string): Promise<void> {
+    const tasks = [...this.tasks.values()].filter(
+      (task) => task.request.owner === owner && !isTerminalTask(task.state.status),
+    );
+    await Promise.all(tasks.map((task) => task.cancel()));
+  }
+
+  private watchOwner(owner: string | undefined): void {
+    if (!owner) return;
+    const plugins = this.pluginRegistry();
+    // Only watch owners that are plugins. Console and script callers may use
+    // arbitrary IDs, which must not be treated as unloaded plugins.
+    if (!plugins || !(owner in plugins)) return;
+    if (!this.ownerWatcherRegistered) {
+      this.ownerWatcherRegistered = true;
+      this.register(() => {
+        if (this.ownerWatchTimer !== undefined) window.clearInterval(this.ownerWatchTimer);
+        this.ownerWatchTimer = undefined;
+      });
+    }
+    this.startOwnerWatcher();
+  }
+
+  private pluginRegistry(): Record<string, unknown> | undefined {
+    return (this.app as unknown as {
+      plugins?: { plugins?: Record<string, unknown> };
+    }).plugins?.plugins;
+  }
+
+  /**
+   * Obsidian has no public unload event for other plugins, so check the plugin
+   * registry while owner-scoped tasks exist. This keeps a broken or disabled
+   * caller from leaving tasks running with no UI.
+   */
+  private startOwnerWatcher(): void {
+    if (this.ownerWatchTimer !== undefined) return;
+    this.ownerWatchTimer = window.setInterval(() => this.checkOwners(), 2000);
+  }
+
+  private checkOwners(): void {
+    const plugins = this.pluginRegistry() ?? {};
+    const owners = new Set(
+      [...this.tasks.values()]
+        .map((task) => task.request.owner)
+        .filter((owner): owner is string => typeof owner === "string" && owner.length > 0),
+    );
+    if (owners.size === 0) {
+      if (this.ownerWatchTimer !== undefined) window.clearInterval(this.ownerWatchTimer);
+      this.ownerWatchTimer = undefined;
+      return;
+    }
+    for (const owner of owners) {
+      if (!(owner in plugins)) void this.cancelTasksByOwner(owner);
+    }
   }
 
   /** The view calls this once during onOpen when it was opened for a task. */
@@ -276,16 +340,40 @@ export default class AgentBridgePlugin extends Plugin {
     return taskId;
   }
 
+  /** Called by a task view when it closes, so focus() can open a new tab. */
+  detachTaskLeaf(taskId: string, leaf: WorkspaceLeaf): void {
+    if (this.taskLeaves.get(taskId) === leaf) this.taskLeaves.delete(taskId);
+  }
+
   private async openTaskView(taskId: string): Promise<void> {
+    const existing = this.taskLeaves.get(taskId);
+    if (existing) {
+      const open = this.app.workspace
+        .getLeavesOfType(VIEW_TYPE_AGENT_BRIDGE)
+        .includes(existing);
+      if (open) {
+        await this.app.workspace.revealLeaf(existing);
+        this.app.workspace.setActiveLeaf(existing, { focus: true });
+        return;
+      }
+      this.taskLeaves.delete(taskId);
+    }
     // Task chats live in the right sidebar, alongside the normal chat, so they
-    // do not take over the editor tabs.
+    // do not take over the editor tabs. split=false opens a new tab in the
+    // existing right sidebar group.
     const leaf = this.app.workspace.getRightLeaf(false) ?? this.app.workspace.getLeaf("tab");
+    this.taskLeaves.set(taskId, leaf);
     this.pendingTaskLeaves.set(leaf, taskId);
-    await leaf.setViewState({
-      type: VIEW_TYPE_AGENT_BRIDGE,
-      active: true,
-    });
-    await this.app.workspace.revealLeaf(leaf);
+    try {
+      await leaf.setViewState({
+        type: VIEW_TYPE_AGENT_BRIDGE,
+        active: true,
+      });
+      await this.app.workspace.revealLeaf(leaf);
+    } catch (error) {
+      this.detachTaskLeaf(taskId, leaf);
+      throw error;
+    }
   }
 
   private resolveTaskWorkspace(workspace: TaskRequest["workspace"]): string {
@@ -440,13 +528,18 @@ export default class AgentBridgePlugin extends Plugin {
     el.createDiv({ cls: "agent-bridge-button-block is-error", text: message });
   }
 
-  private syncAllTaskNotices(): void {
+  syncTaskNotices(): void {
     for (const task of this.tasks.values()) this.syncTaskNotice(task, task.state);
   }
 
   private syncTaskNotice(task: AgentTask, state: TaskSnapshot): void {
     const existing = this.taskNotices.get(task.id);
-    if (state.status !== "waiting" || task.isActive()) {
+    const notify = task.request.notify ?? "when-hidden";
+    if (
+      notify === "none"
+      || state.status !== "waiting"
+      || (notify !== "always" && task.isActive())
+    ) {
       existing?.hide();
       this.taskNotices.delete(task.id);
       this.taskNoticeSignatures.delete(task.id);

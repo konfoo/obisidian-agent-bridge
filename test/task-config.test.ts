@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { AgentConnection, type AgentHandlers } from "../src/acp/connection";
 import { ChatController } from "../src/chat/controller";
-import { AgentTask, TASK_LOCKED_CONFIG } from "../src/tasks/task";
+import { AgentTask, TASK_LOCKED_CONFIG, type TaskSnapshot } from "../src/tasks/task";
 
 const FAKE_AGENT = join(fileURLToPath(new URL(".", import.meta.url)), "fixtures", "fake-agent.mjs");
 
@@ -52,6 +52,22 @@ describe("task config", () => {
       } finally {
         chat.dispose();
       }
+    }
+  });
+
+  it("reports the current tool only while it is active", async () => {
+    const chat = controller();
+    try {
+      const task = new AgentTask("t3", { prompt: "hello" }, chat);
+      const states: TaskSnapshot[] = [];
+      task.subscribe((state) => states.push(state));
+      await task.start();
+      await task.result;
+      expect(states.some((state) => state.currentTool?.status === "in_progress")).toBe(true);
+      expect(states.some((state) => state.presentation === "tab")).toBe(true);
+      expect(states[states.length - 1]?.currentTool).toBeUndefined();
+    } finally {
+      chat.dispose();
     }
   });
 });
