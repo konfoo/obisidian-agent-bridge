@@ -29,7 +29,7 @@ import {
   DEFAULT_WORKSPACE_DIR,
   type AgentBridgeSettings,
 } from "./settings";
-import { parseKeyValue, parseLines } from "./settings-parsers";
+import { buildAgentEnvironment, parseKeyValue, parseLines } from "./settings-parsers";
 import { textOf, type SessionState, type SessionUsage } from "./session/state";
 import { type MomentLike, resolveExportDestination } from "./export-template";
 import { sessionToMarkdown, type TranscriptMeta } from "./ui/transcript";
@@ -232,7 +232,11 @@ export default class AgentBridgePlugin extends Plugin {
           {
             command: this.settings.agentCommand,
             args: parseLines(this.settings.agentArgs),
-            env: { ...process.env, ...parseKeyValue(this.settings.agentEnv) },
+            env: buildAgentEnvironment(
+              process.env,
+              this.settings.agentEnv,
+              this.settings.codexApiKey,
+            ),
           },
           {
             ...handlers,

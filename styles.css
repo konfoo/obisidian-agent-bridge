@@ -973,3 +973,116 @@
 .agent-bridge-chip.is-image .agent-bridge-chip-label {
   max-width: 180px;
 }
+
+/* Settings */
+
+.agent-bridge-settings-status-card .setting-item-info,
+.agent-bridge-settings-setup-card .setting-item-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.agent-bridge-settings-status-card .setting-item-control {
+  align-items: flex-start;
+  flex: none;
+}
+
+.agent-bridge-settings-status-line {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  margin-top: var(--size-2-2);
+  font-weight: var(--font-semibold);
+}
+
+.agent-bridge-settings-status-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.agent-bridge-settings-status-dot.is-ok {
+  background: var(--text-success);
+}
+
+.agent-bridge-settings-status-dot.is-error {
+  background: var(--text-error);
+}
+
+.agent-bridge-settings-status-dot.is-testing {
+  background: var(--interactive-accent);
+  animation: agent-bridge-settings-pulse 1s ease-in-out infinite;
+}
+
+@keyframes agent-bridge-settings-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.agent-bridge-settings-status-detail {
+  margin-top: var(--size-2-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  line-height: 1.5;
+}
+
+.agent-bridge-settings-error-detail {
+  margin-top: var(--size-2-2);
+  color: var(--text-error);
+  font-size: var(--font-ui-small);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.agent-bridge-settings-note {
+  margin-top: var(--size-2-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  line-height: 1.5;
+}
+
+.agent-bridge-settings-command {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  flex-wrap: wrap;
+  margin-top: var(--size-2-1);
+}
+
+.agent-bridge-settings-command-label {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.agent-bridge-settings-command-text {
+  padding: 2px 6px;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-smaller);
+  overflow-wrap: anywhere;
+}
+
+.agent-bridge-settings-setup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-1);
+  margin-top: var(--size-2-2);
+}
+
+.agent-bridge-settings-step-title {
+  margin-top: var(--size-2-2);
+  font-weight: var(--font-semibold);
+}
+
+.agent-bridge-settings-link {
+  margin-top: var(--size-2-2);
+  color: var(--text-accent);
+  cursor: pointer;
+}
+
+.agent-bridge-settings-link:hover {
+  text-decoration: underline;
+}

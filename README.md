@@ -23,6 +23,7 @@ Obsidian の中で ACP (Agent Client Protocol) v2 対応のエージェント（
 - エージェントが公開するセッション設定（モード、モデル、推論の強さ、fast mode など）を入力欄の下のセレクターで切り替えられます
 - `agent-bridge` コードブロックで、ノート内にタスク実行ボタンを埋め込めます。コマンドから ID 付きで作成できます
 - 外部プラグイン API からタスクを開始し、状態購読・結果取得・中止ができます。タブを開かない `on-demand`、必要時の `focus()`、確認待ち通知の制御に対応します
+- 設定画面からエージェントの接続テストを実行できます。`initialize` だけを確認するため、トークンを消費しません
 - 接続が切れたときの再接続と会話の復元。送信済みか不明な指示は、再送するか取り消すかを選べます
 
 ## 開発
@@ -43,12 +44,44 @@ obsidian command id=agent-bridge:open-chat vault=obsidian-codex-dev
 obsidian dev:errors vault=obsidian-codex-dev
 ```
 
+## セットアップ
+
+Agent Bridge は ACP v2 を stdio で話すエージェントを別プロセスで起動します。現在は Codex（`codex-acp`）を確認済みです。
+
+1. Node.js と npm を用意します
+2. `npm install -g @agentclientprotocol/codex-acp` で `codex-acp` をインストールします
+3. 認証します。ChatGPT / SSO を使う場合は Codex CLI で `codex login` を実行します。API キーを使う場合は、設定の「Codex API キー」に `CODEX_API_KEY` の値を設定します
+4. Obsidian の設定を開き、「接続テスト」を実行します
+
+`codex-acp` と Codex 本体はプラグインに同梱していません。Node.js の PATH が Obsidian から見えない場合は、Advanced の「実行ファイル」に `codex-acp` のフルパスを指定してください。
+
+認証について:
+
+- **ChatGPT / SSO**: 既存の Codex のログインを使用します。SSO の対話ログインをプラグイン内から開始することはできません。Codex CLI などで事前にログインしてください
+- **API キー**: 設定の「Codex API キー」を使います。`CODEX_API_KEY` としてエージェントに渡されます
+- **その他の環境変数**: `OPENAI_API_KEY`、`MODEL_PROVIDER`、`CODEX_CONFIG` などは Advanced の「環境変数」で指定できます
+- 接続テストは `auth/status` も確認し、ログイン済み・未ログイン・認証不要を表示します
+
+## 対応エージェント
+
+ACP v2 はドラフト仕様で、対応エージェントはまだ多くありません。2026年12月時点で、このプラグインでは Codex を確認済みです。
+
+| エージェント | コマンド | 状態 |
+| --- | --- | --- |
+| Codex | `codex-acp` | 確認済み |
+| Claude Code | `claude-agent-acp` | ACP v2 対応。このプラグインでは未検証 |
+
+Claude Code は動作確認後にプリセットへ追加します。ACP v2 に対応していないエージェントを指定した場合は、接続テストでエラーになります。
+
 ## 設定
 
-- **Agent command**: ACP v2 を stdio で話す実行ファイル。Codex の場合は `codex-acp`（`@agentclientprotocol/codex-acp`）。
-- **Vault を作業ディレクトリにする**: 既定はオフ。オフの間、エージェントは Vault の外のフォルダー（既定 `~/Documents/agent-bridge`）で作業し、ノートは参照した分だけ渡ります。
+- **接続状態**: 「接続テスト」で `initialize` だけを実行し、エージェント名、バージョン、ACP v2、認証状態を確認します。セッション作成やプロンプト送信は行いません。
+- **Codex のセットアップ**: インストールコマンドとログイン手順を表示します。
+- **Codex API キー**: API キーで接続する場合に指定します。`CODEX_API_KEY` としてエージェントに渡され、設定ファイルに平文で保存されます。
+- **Vault を直接読み書きさせる**: 既定はオフ。オフの間、エージェントは Vault の外のフォルダー（既定 `~/Documents/agent-bridge`）で作業し、ノートは参照した分だけ渡ります。
+- **モデルと推論の強さ**: 通常はチャット画面のセレクターで変更します。設定画面では、新しい会話の初期値を固定する方法だけを案内します。
 - **診断ログ**: 接続のやり取りをプラグインのフォルダーに記録します。会話の内容も含まれるため、既定ではオフです。
-- **セッションのオプション** (Advanced): 新しい会話の初期値です。`configId=value` を1行に1つ書きます。エージェントが対応していれば、セッション開始時または開始後に適用されます。
+- **Advanced**: 実行ファイル、起動引数、環境変数、新しい会話の既定値（`configId=value` を1行に1つ）を指定します。環境変数は設定ファイルに平文で保存されます。
 
 ## セッション設定
 
@@ -56,7 +89,7 @@ ACP v2 の `configOptions` を入力欄の下に表示します。モード、�
 
 - `plan` や `build` は ACP の固定値ではありません。Codex の Plan は `collaboration_mode` として返されます。
 - 選択中の値の説明をセレクターの下に表示します。Mode の「Full access」のような影響の大きい設定は、説明を確認してから選択してください。
-- 設定はセッションごとです。UI で変更した値は新しい会話に引き継ぎません。新しい会話の初期値は、Advanced の「セッションのオプション」で明示的に指定できます。
+- 設定はセッションごとです。UI で変更した値は新しい会話に引き継ぎません。新しい会話の初期値は、Advanced の「新しい会話の既定値」で明示的に指定できます。
 - 実行中の変更は `session/set_config_option` を使います。エージェントが自分で切り替えた場合は `config_option_update` で反映されます。
 - モデルを変えると、利用できる推論レベルなども変わるため、応答の完全な `configOptions` で一覧を置き換えます。
 
