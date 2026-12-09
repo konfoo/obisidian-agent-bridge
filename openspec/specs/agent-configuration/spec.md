@@ -53,3 +53,60 @@ The Advanced settings SHALL continue to expose the executable, launch arguments,
 #### Scenario: User needs a custom executable path
 - **WHEN** the user opens Advanced settings
 - **THEN** the user can edit the executable, launch arguments, environment variables, and new-session defaults
+
+
+### Requirement: The agent workspace can be the vault or an external folder
+
+The settings SHALL let the user use the vault root as the agent working directory or choose an external folder. An empty external path SHALL fall back to the default workspace folder. The folder SHALL be created when missing.
+
+#### Scenario: Vault workspace is enabled
+- **WHEN** the user enables vault workspace
+- **THEN** new chat and task sessions use the vault root
+
+#### Scenario: The external folder is missing
+- **WHEN** the configured workspace folder does not exist
+- **THEN** the plugin creates it before starting the agent
+
+### Requirement: Advanced settings expose process configuration
+
+The Advanced settings SHALL expose the executable, launch arguments, environment variables, and new-session defaults. These values SHALL be used by the connection test and by new sessions.
+
+#### Scenario: The user changes the executable
+- **WHEN** the user edits the executable path
+- **THEN** the connection test and new sessions use that path
+
+#### Scenario: The user sets new-session defaults
+- **WHEN** the agent supports initial session options
+- **THEN** those defaults are applied when a session is created
+
+### Requirement: Commands are resolved from paths or the login shell
+
+The plugin SHALL resolve absolute or relative executable paths directly and SHALL look up bare commands on `PATH`. On non-Windows systems it SHALL fall back to the user's login shell so desktop-launched Obsidian can find shell-managed commands.
+
+#### Scenario: A bare command is not on the process PATH
+- **WHEN** the command exists in the login shell's PATH
+- **THEN** the plugin resolves and uses that executable
+
+#### Scenario: A full path is invalid
+- **WHEN** an explicit executable path is not executable
+- **THEN** the connection test reports that the command was not found or is not executable
+
+### Requirement: Connection status reflects startup settings
+
+The connection status SHALL reset to unconfirmed when any startup-related setting changes, and in-flight test results SHALL be ignored after such a change.
+
+#### Scenario: The user edits the executable after a successful test
+- **WHEN** the executable changes
+- **THEN** the status returns to unconfirmed until the user tests again
+
+### Requirement: Diagnostics and reconnection are configurable
+
+The settings SHALL allow diagnostic protocol logging and automatic reconnection. Diagnostic logging SHALL be off by default because it records conversation content.
+
+#### Scenario: Diagnostic logging is enabled
+- **WHEN** the user enables diagnostics
+- **THEN** protocol messages are written to the plugin diagnostic log
+
+#### Scenario: Auto reconnect is enabled
+- **WHEN** the connection drops
+- **THEN** the plugin retries with bounded backoff
