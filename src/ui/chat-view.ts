@@ -42,6 +42,7 @@ import { copyText } from "./clipboard";
 import { isDiffBlock, renderDiffBlock } from "./diff";
 import { turnMarkdown } from "./transcript";
 import { ConfirmModal, ElicitationModal, SessionHistoryModal } from "./modals";
+import { ElicitationCoordinator } from "./elicitation";
 import { extractImageTargets, extractWikiLinks, isInsideCode, type ImageTarget } from "../wiki/links";
 import { strings } from "./strings";
 
@@ -138,7 +139,7 @@ export class AgentBridgeChatView extends ItemView {
   private readonly entityComponents = new WeakMap<HTMLElement, Component>();
   private markdownSettled = false;
   private permissionKey?: number;
-  private shownElicitationKey?: number;
+  private readonly elicitations: ElicitationCoordinator;
   private inputsSignature = "";
   private commandMenuSignature = "";
   private commandMenuIndex = 0;
@@ -184,6 +185,14 @@ export class AgentBridgeChatView extends ItemView {
     private readonly plugin: AgentBridgePlugin,
   ) {
     super(leaf);
+    this.elicitations = new ElicitationCoordinator({
+      open: (request, onSubmit) => {
+        const modal = new ElicitationModal(this.app, request, onSubmit);
+        modal.open();
+        return modal;
+      },
+      answer: (response) => this.controller?.answerElicitation(response),
+    });
   }
 
   override getViewType(): string {
@@ -227,6 +236,7 @@ export class AgentBridgeChatView extends ItemView {
     this.frame = 0;
     this.timer = 0;
     this.unsubscribe?.();
+    this.elicitations.clear();
     const task = this.taskId ? this.plugin.tasks.get(this.taskId) : undefined;
     if (this.taskId) this.plugin.detachTaskLeaf(this.taskId, this.leaf);
     task?.detachView(this.leaf);
@@ -452,6 +462,7 @@ export class AgentBridgeChatView extends ItemView {
     this.renderTimeline(snapshot);
     this.renderSubagents(snapshot);
     this.renderPermission(snapshot);
+    this.elicitations.sync(snapshot.elicitation);
     this.renderInputs(snapshot);
     this.renderComposer(snapshot);
     this.renderConfigOptions(snapshot);

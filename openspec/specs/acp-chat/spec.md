@@ -42,17 +42,41 @@ The chat SHALL display permission requests with their available options and SHAL
 - **WHEN** the user selects a reject option
 - **THEN** the agent receives the rejection
 
-### Requirement: Elicitation forms are not exposed by the current chat view
+### Requirement: Elicitation forms are presented in chat
 
-The chat view SHALL present permission requests, but the current baseline SHALL NOT render a form for elicitation requests. An elicitation SHALL remain pending until the turn is cancelled; auto-approval tasks stop instead of waiting.
+The chat view SHALL present a form when the session receives a supported elicitation request. The form SHALL show the request message and fields, and SHALL send an accept, decline, or cancel response to the agent.
 
-#### Scenario: An elicitation arrives in a chat
-- **WHEN** the agent requests structured input in a normal chat
-- **THEN** no form is shown and the request remains pending until the turn is cancelled
+#### Scenario: An elicitation arrives
+- **WHEN** the agent requests structured input in a chat
+- **THEN** the chat opens a form with the request fields
 
-#### Scenario: An elicitation arrives in an auto-approval task
-- **WHEN** an auto-approval task receives an elicitation
-- **THEN** the task cancels it and ends with `error`
+#### Scenario: The user accepts the form
+- **WHEN** the user submits valid answers
+- **THEN** the agent receives an `accept` response with the answers
+
+#### Scenario: The user declines or cancels
+- **WHEN** the user chooses to decline or cancel the form
+- **THEN** the agent receives the corresponding response
+
+### Requirement: Required elicitation fields are validated
+
+The form SHALL keep itself open and identify missing required fields when the user submits without answering them.
+
+#### Scenario: A required field is empty
+- **WHEN** the user submits a form with an unanswered required field
+- **THEN** the form stays open and shows which fields are required
+
+### Requirement: Disappearing elicitations dismiss the form safely
+
+When an elicitation disappears from the session because of cancellation, reconnect, session change, or view close, the form SHALL close without sending an answer.
+
+#### Scenario: The turn is cancelled while the form is open
+- **WHEN** the pending elicitation is cleared by the controller
+- **THEN** the form closes without submitting a response
+
+#### Scenario: The user closes the chat view
+- **WHEN** the chat view closes while the form is open
+- **THEN** the form closes without submitting a response
 
 ### Requirement: Session config options are available in the composer
 

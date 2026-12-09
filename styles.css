@@ -1086,3 +1086,16 @@
 .agent-bridge-settings-link:hover {
   text-decoration: underline;
 }
+
+/* Elicitation form */
+
+.agent-bridge-elicitation-message {
+  margin-bottom: var(--size-4-2);
+  color: var(--text-muted);
+}
+
+.agent-bridge-elicitation-error {
+  margin: var(--size-4-2) 0;
+  color: var(--text-error);
+  font-size: var(--font-ui-small);
+}

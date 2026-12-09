@@ -165,6 +165,7 @@ export const strings = {
     submit: "回答",
     decline: "回答しない",
     cancel: "キャンセル",
+    required: (fields: string): string => `必須項目を入力してください: ${fields}`,
   },
   notice: {
     authRequired: "エージェントのログインが必要です。ターミナルで `codex login` を実行するか、設定を確認してください。",

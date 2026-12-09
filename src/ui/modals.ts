@@ -2,6 +2,7 @@ import { App, Modal, Notice, SearchComponent, Setting, moment, setTooltip } from
 import type { SessionPage, SessionSummary } from "../acp/connection";
 import type { ElicitationFormRequest, ElicitationProperty, ElicitationResponse } from "../acp/connection";
 import { filterSessionsByQuery } from "./history-search";
+import { collectElicitationAnswers } from "./elicitation";
 import { strings } from "./strings";
 
 type FieldValue = string | number | boolean | string[];
@@ -40,6 +41,7 @@ function toField(name: string, property: ElicitationProperty, required: string[]
 export class ElicitationModal extends Modal {
   private readonly values = new Map<string, FieldValue>();
   private resolved = false;
+  private errorEl?: HTMLElement;
 
   constructor(
     app: App,
@@ -55,6 +57,8 @@ export class ElicitationModal extends Modal {
     if (this.request.message) {
       contentEl.createDiv({ cls: "agent-bridge-elicitation-message" }).textContent = this.request.message;
     }
+    this.errorEl = contentEl.createDiv({ cls: "agent-bridge-elicitation-error" });
+    this.errorEl.hide();
     const properties = Object.keys(this.request.properties);
     for (const name of properties) {
       const property = this.request.properties[name] as ElicitationProperty;
@@ -102,13 +106,19 @@ export class ElicitationModal extends Modal {
     if (!this.resolved) this.finish({ action: "cancel" });
   }
 
+  /** Closes the form without sending a response. */
+  dismiss(): void {
+    if (this.resolved) return;
+    this.resolved = true;
+    this.close();
+  }
+
   private accept(): void {
-    const content: Record<string, unknown> = {};
-    for (const [name, value] of this.values) {
-      // Unanswered properties are omitted rather than sent as empty values.
-      if (value === "" || (Array.isArray(value) && value.length === 0)) continue;
-      const property = this.request.properties[name] as ElicitationProperty | undefined;
-      content[name] = property?.type === "number" || property?.type === "integer" ? Number(value) : value;
+    const { content, missing } = collectElicitationAnswers(this.request, this.values);
+    if (missing.length > 0) {
+      this.errorEl?.setText(strings.elicitation.required(missing.join("、")));
+      this.errorEl?.show();
+      return;
     }
     this.finish({ action: "accept", content });
   }

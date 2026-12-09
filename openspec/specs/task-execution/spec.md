@@ -87,13 +87,21 @@ The task state SHALL expose the most recent active tool call and the current per
 - **WHEN** the agent requests permission in manual mode
 - **THEN** the task state exposes a `permission` pending action with optional title and message
 
-### Requirement: Manual elicitations remain pending without a form
+### Requirement: Manual elicitations are answered in the task view
 
-The task state SHALL report `waiting` for a pending elicitation in manual mode. The current chat view SHALL NOT render an elicitation form; auto-approval tasks stop instead of waiting.
+A manual task SHALL report `waiting` for a pending elicitation and SHALL present a form in the task chat. The selected accept, decline, or cancel response SHALL be sent to the agent. Auto-approval tasks SHALL continue to stop on elicitation.
 
 #### Scenario: A manual task receives an elicitation
 - **WHEN** a manual task receives an elicitation request
-- **THEN** the task reports `waiting` and no elicitation form is shown
+- **THEN** the task reports `waiting` and the task chat presents the form
+
+#### Scenario: The user answers a task elicitation
+- **WHEN** the user submits the form
+- **THEN** the task sends the response and resumes
+
+#### Scenario: An auto-approval task receives an elicitation
+- **WHEN** an auto-approval task receives an elicitation
+- **THEN** the task cancels it and ends with `error`
 
 ### Requirement: Task results contain the final assistant response
 
