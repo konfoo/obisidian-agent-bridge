@@ -20,6 +20,7 @@ const CAPABILITIES: AgentBridgeApiCapabilities = {
   taskConfig: true,
   multipleTasks: true,
   onDemandTasks: true,
+  autoApproval: true,
 };
 
 /** The versioned public API exposed by the Agent Bridge plugin instance. */
@@ -40,6 +41,7 @@ export class AgentBridgeApiHost implements AgentBridgeApi {
         ...(request.owner !== undefined ? { owner: request.owner.trim() } : {}),
         ...(request.presentation !== undefined ? { presentation: request.presentation } : {}),
         ...(request.notify !== undefined ? { notify: request.notify } : {}),
+        ...(request.approval !== undefined ? { approval: request.approval } : {}),
         ...(request.workspace !== undefined ? { workspace: request.workspace } : {}),
         ...(request.config !== undefined ? { config: request.config } : {}),
       });
@@ -119,10 +121,12 @@ function mapState(state: TaskSnapshot): AgentBridgeTaskState {
     ...(state.title !== undefined ? { title: state.title } : {}),
     ...(state.owner !== undefined ? { owner: state.owner } : {}),
     presentation: state.presentation,
+    approval: state.approval,
     status: state.status,
     ...(state.sessionId !== undefined ? { sessionId: state.sessionId } : {}),
     ...(state.currentTool !== undefined ? { currentTool: state.currentTool } : {}),
     ...(state.pending !== undefined ? { pending: state.pending } : {}),
+    ...(state.autoApprovedCount !== undefined ? { autoApprovedCount: state.autoApprovedCount } : {}),
     ...(state.error !== undefined ? { error: state.error } : {}),
   };
 }
@@ -135,6 +139,7 @@ function mapResult(result: TaskResult, metadata?: Record<string, unknown>): Agen
     ...(result.stopReason !== undefined ? { stopReason: result.stopReason } : {}),
     text: result.text,
     ...(result.error !== undefined ? { error: result.error } : {}),
+    ...(result.autoApproved !== undefined ? { autoApproved: result.autoApproved } : {}),
     ...(result.config !== undefined ? { config: result.config } : {}),
     ...(metadata !== undefined ? { metadata } : {}),
   };

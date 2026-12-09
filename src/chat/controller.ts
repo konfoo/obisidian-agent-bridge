@@ -4,6 +4,7 @@ import {
   type ElicitationFormRequest,
   type ElicitationResponse,
   type InitializeInfo,
+  type PermissionOption,
   type PermissionRequest,
   type PermissionResponse,
   type SessionPage,
@@ -170,6 +171,14 @@ export interface ChatControllerOptions {
   };
   /** Loads accumulated usage for a session after resume/reconnect. */
   loadUsage?: (sessionId: string) => SessionUsage | undefined;
+  /** Selects allow_once permission options without asking the user. */
+  autoApprovePermissions?: boolean;
+  /** Stops the turn when the agent asks a question instead of waiting. */
+  stopOnElicitation?: boolean;
+  /** Called after a permission is approved automatically. */
+  onPermissionAutoApproved?: (request: PermissionRequest, option: PermissionOption) => void;
+  /** Called when auto approval cannot continue the task. */
+  onAutoApprovalBlocked?: (reason: "permission" | "elicitation", detail: string) => void;
   /** Called after foreground work ends and the conversation becomes idle. */
   onTurnEnd?: () => void;
 }
@@ -654,16 +663,39 @@ export class ChatController {
         this.patch({ authState: state });
       },
       onSessionUpdate: (sessionId, update) => this.applyUpdate(sessionId, update),
-      requestPermission: (request, sessionId) =>
-        new Promise((resolve) => {
+      requestPermission: (request, sessionId) => {
+        if (this.options.autoApprovePermissions) {
+          const option = request.options.find((candidate) => candidate.kind === "allow_once");
+          if (option) {
+            this.options.onPermissionAutoApproved?.(request, option);
+            return Promise.resolve({
+              outcome: { outcome: "selected", optionId: option.optionId },
+            });
+          }
+          this.options.onAutoApprovalBlocked?.(
+            "permission",
+            "自動承認できる allow_once の許可オプションがありませんでした。",
+          );
+          return Promise.resolve({ outcome: { outcome: "cancelled" } });
+        }
+        return new Promise((resolve) => {
           this.permissionQueue.push({ pending: { key: ++this.key, sessionId, request }, resolve });
           this.syncPending();
-        }),
-      requestElicitation: (request, sessionId) =>
-        new Promise((resolve) => {
+        });
+      },
+      requestElicitation: (request, sessionId) => {
+        if (this.options.stopOnElicitation) {
+          this.options.onAutoApprovalBlocked?.(
+            "elicitation",
+            "確認が必要な質問が発生したため停止しました。",
+          );
+          return Promise.resolve({ action: "cancel" });
+        }
+        return new Promise((resolve) => {
           this.elicitationQueue.push({ pending: { key: ++this.key, sessionId, request }, resolve });
           this.syncPending();
-        }),
+        });
+      },
     };
   }
 

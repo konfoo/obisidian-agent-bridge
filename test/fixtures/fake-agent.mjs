@@ -315,7 +315,30 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
     process.exit(5);
   }
 
-  if (message.startsWith("permission")) {
+  if (message.startsWith("permission-no-allow")) {
+    const response = await ctx.client.request(acp.methods.client.session.requestPermission, {
+      sessionId,
+      title: "Run command?",
+      description: "May I run `ls`?",
+      subject: { type: "tool_call", toolCall: { toolCallId: "c1", title: "ls", kind: "execute", rawInput: { command: "ls", cwd: "/tmp" } } },
+      options: [
+        { optionId: "reject", name: "No", kind: "reject_once" },
+      ],
+    });
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `permission-no-allow:${response.outcome.outcome}:${response.outcome.optionId ?? ""}` } });
+  } else if (message.startsWith("permission-always-only")) {
+    const response = await ctx.client.request(acp.methods.client.session.requestPermission, {
+      sessionId,
+      title: "Run command?",
+      description: "May I run `ls`?",
+      subject: { type: "tool_call", toolCall: { toolCallId: "c1", title: "ls", kind: "execute", rawInput: { command: "ls", cwd: "/tmp" } } },
+      options: [
+        { optionId: "allow-always", name: "Always allow", kind: "allow_always" },
+        { optionId: "reject", name: "No", kind: "reject_once" },
+      ],
+    });
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `permission-always-only:${response.outcome.outcome}:${response.outcome.optionId ?? ""}` } });
+  } else if (message.startsWith("permission")) {
     const response = await ctx.client.request(acp.methods.client.session.requestPermission, {
       sessionId,
       title: "Run command?",

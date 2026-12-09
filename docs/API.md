@@ -61,6 +61,7 @@ export interface AgentBridgeApi {
     taskConfig: true;
     multipleTasks: true;
     onDemandTasks: true;
+    autoApproval: true;
   };
 
   runTask(request: AgentBridgeTaskRequest): Promise<AgentBridgeTaskHandle>;
@@ -83,6 +84,7 @@ const task = await api.runTask({
   owner: "google-calendar",
   presentation: "on-demand",
   notify: "none",
+  approval: "auto",
   workspace: "vault",
   config: {
     model: "gpt-6-luna",
@@ -109,6 +111,7 @@ handle to observe progress.
 | `owner` | No | Calling plugin ID, used for owner-scoped listing and cleanup. |
 | `presentation` | No | `tab` (default) or `on-demand`. |
 | `notify` | No | `always`, `when-hidden` (default), or `none`. |
+| `approval` | No | `manual` (default) or `auto`. Auto is API-only. |
 | `workspace` | No | `configured` (default), `vault`, or `{ cwd: "/abs/path" }`. |
 | `config` | No | ACP `configOptions` overrides for this task only. |
 | `metadata` | No | Caller-owned data returned on the handle and result. |
@@ -122,6 +125,24 @@ handle to observe progress.
 
 Omitting `presentation` keeps the original behavior (`tab`). Note button blocks
 and existing callers therefore continue to open a tab.
+
+### Auto approval
+
+`approval: "auto"` lets a trusted caller run a task without permission prompts.
+It is available only through the public API; note button blocks reject it.
+
+Auto approval has deliberately narrow semantics:
+
+- Only permission options whose `kind` is `allow_once` are selected.
+- `allow_always` options are never selected. They may persist rules or change
+  the agent mode.
+- If no `allow_once` option exists, the task ends with `error`.
+- Elicitation questions are cancelled, the turn is stopped, and the task ends
+  with `error`. Auto approval does not answer questions.
+- `mode`, `collaboration_mode`, and the agent sandbox are never changed.
+
+Auto approval does not override an agent's read-only mode or sandbox. If the
+task's configured mode cannot perform the work, the task will still fail.
 
 For `tab` tasks, closing the task tab cancels the task, as before.
 
@@ -185,6 +206,7 @@ export interface AgentBridgeTaskState {
   title?: string;
   owner?: string;
   presentation: "tab" | "on-demand";
+  approval: "manual" | "auto";
   status: "starting" | "running" | "waiting" | "completed" | "cancelled" | "error";
   sessionId?: string;
   currentTool?: {
@@ -198,6 +220,7 @@ export interface AgentBridgeTaskState {
     title?: string;
     message?: string;
   };
+  autoApprovedCount?: number;
   error?: string;
 }
 ```
@@ -210,6 +233,7 @@ Notifications are sent only when the state changes:
 - `status`
 - `currentTool`
 - `pending`
+- `autoApprovedCount`
 - `error`
 
 Streaming assistant text and tool output chunks do not emit state changes. This
@@ -219,8 +243,10 @@ keeps the API cheap for callers that display a status line or a small badge.
 cleared when the task finishes or no tool is active. `status: "waiting"` means
 the user must answer a permission or elicitation in the task's chat.
 
-The API never approves permissions or answers questions by itself. Call
-`focus()` so the user can respond in the chat.
+By default the API never approves permissions or answers questions by itself.
+Call `focus()` so the user can respond in the chat. With `approval: "auto"`,
+only `allow_once` permissions are approved automatically; questions still stop
+the task.
 
 ### Result
 
@@ -232,6 +258,10 @@ export interface AgentBridgeTaskResult {
   stopReason?: string;
   text: string; // final assistant message
   error?: string;
+  autoApproved?: Array<{
+    title: string;
+    option: string;
+  }>;
   config?: {
     requested: Record<string, string | boolean>;
     applied: Record<string, string | boolean>;
@@ -361,9 +391,13 @@ Codes:
 
 ## Security and UX
 
-- The API does not auto-approve tool calls or elicitations.
-- Permissions and questions always appear in the task's chat tab. Call
+- By default, the API does not auto-approve tool calls or elicitations.
+- With `approval: "auto"`, only `allow_once` permissions are approved
+  automatically. `allow_always`, mode changes, and questions are not
+  auto-approved.
+- In manual mode, permissions and questions appear in the task's chat tab. Call
   `focus()` when `status` becomes `waiting`.
+- Auto approval is API-only. Note button blocks reject `approval`.
 - A note button block is untrusted Markdown: it can contain a prompt. Review
   shared notes before clicking.
 - A task can request `workspace: "vault"`. This gives the agent access to the

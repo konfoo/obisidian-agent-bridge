@@ -15,6 +15,8 @@ export const strings = {
     replaying: "履歴を復元中…",
     unauthenticated: "未ログイン",
     stopped: "処理を停止しました",
+    autoApproval: "自動承認",
+    autoApprovalCount: (count: number): string => `自動承認 ${count}件`,
   },
   input: {
     placeholder: "メッセージを入力（Enter で送信、[[ でノート参照、画像は貼り付け）",

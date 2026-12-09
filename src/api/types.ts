@@ -3,6 +3,7 @@ export const AGENT_BRIDGE_API_VERSION = 1 as const;
 export type AgentBridgeTaskConfigValue = string | boolean;
 export type AgentBridgeTaskPresentation = "tab" | "on-demand";
 export type AgentBridgeTaskNotifyMode = "always" | "when-hidden" | "none";
+export type AgentBridgeTaskApproval = "manual" | "auto";
 
 export interface AgentBridgeTaskRequest {
   /** The instruction for the agent. Required and non-empty. */
@@ -15,6 +16,11 @@ export interface AgentBridgeTaskRequest {
   presentation?: AgentBridgeTaskPresentation;
   /** Controls Agent Bridge's waiting notices. Default: when-hidden. */
   notify?: AgentBridgeTaskNotifyMode;
+  /**
+   * manual (default) waits for permission prompts. auto selects allow_once
+   * permission options without prompting. API only.
+   */
+  approval?: AgentBridgeTaskApproval;
   /**
    * configured: use Agent Bridge's workspace settings.
    * vault: use the vault root.
@@ -51,15 +57,22 @@ export interface AgentBridgeTaskToolState {
   status?: string;
 }
 
+export interface AgentBridgeAutoApprovedPermission {
+  title: string;
+  option: string;
+}
+
 export interface AgentBridgeTaskState {
   taskId: string;
   title?: string;
   owner?: string;
   presentation: AgentBridgeTaskPresentation;
+  approval: AgentBridgeTaskApproval;
   status: AgentBridgeTaskStatus;
   sessionId?: string;
   currentTool?: AgentBridgeTaskToolState;
   pending?: AgentBridgeTaskPendingAction;
+  autoApprovedCount?: number;
   error?: string;
 }
 
@@ -77,6 +90,7 @@ export interface AgentBridgeTaskResult {
   /** The last assistant message. */
   text: string;
   error?: string;
+  autoApproved?: AgentBridgeAutoApprovedPermission[];
   config?: AgentBridgeTaskConfigResult;
   metadata?: Record<string, unknown>;
 }
@@ -100,6 +114,7 @@ export interface AgentBridgeApiCapabilities {
   taskConfig: true;
   multipleTasks: true;
   onDemandTasks: true;
+  autoApproval: true;
 }
 
 export interface AgentBridgeApi {

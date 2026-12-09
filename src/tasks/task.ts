@@ -1,12 +1,17 @@
 import type { WorkspaceLeaf } from "obsidian";
 import type { ChatController, ChatSnapshot } from "../chat/controller";
-import { describeError } from "../acp/connection";
+import {
+  describeError,
+  type PermissionOption,
+  type PermissionRequest,
+} from "../acp/connection";
 import { textOf, type ContentBlock, type SessionState } from "../session/state";
 
 export type TaskStatus = "starting" | "running" | "waiting" | "completed" | "cancelled" | "error";
 
 export type TaskPresentation = "tab" | "on-demand";
 export type TaskNotifyMode = "always" | "when-hidden" | "none";
+export type TaskApproval = "manual" | "auto";
 
 export interface TaskRequest {
   prompt: string;
@@ -14,6 +19,7 @@ export interface TaskRequest {
   owner?: string;
   presentation?: TaskPresentation;
   notify?: TaskNotifyMode;
+  approval?: TaskApproval;
   workspace?: "configured" | "vault" | { cwd: string };
   /** The note hosting the button, captured when the task is requested. */
   context?: { path: string; text: string };
@@ -49,15 +55,22 @@ export interface TaskToolState {
   status?: string;
 }
 
+export interface AutoApprovedPermission {
+  title: string;
+  option: string;
+}
+
 export interface TaskSnapshot {
   id: string;
   title?: string;
   owner?: string;
   presentation: TaskPresentation;
+  approval: TaskApproval;
   status: TaskStatus;
   sessionId?: string;
   currentTool?: TaskToolState;
   pending?: TaskPendingAction;
+  autoApprovedCount?: number;
   error?: string;
 }
 
@@ -68,6 +81,7 @@ export interface TaskResult {
   stopReason?: string;
   text: string;
   error?: string;
+  autoApproved?: AutoApprovedPermission[];
   config?: {
     requested: Record<string, string | boolean>;
     applied: Record<string, string | boolean>;
@@ -88,6 +102,7 @@ export class AgentTask {
   private turnStarted = false;
   private finished = false;
   private cancelRequested = false;
+  private readonly autoApproved: AutoApprovedPermission[] = [];
   private readonly configApplied: Record<string, string | boolean> = {};
   private readonly configIgnored: string[] = [];
   private resolveResult!: (result: TaskResult) => void;
@@ -103,6 +118,7 @@ export class AgentTask {
       title: request.title,
       ...(request.owner ? { owner: request.owner } : {}),
       presentation: request.presentation ?? "tab",
+      approval: request.approval ?? "manual",
       status: "starting",
     };
     this.result = new Promise((resolve) => {
@@ -214,6 +230,31 @@ export class AgentTask {
 
   fail(error: string): void {
     this.finish("error", error);
+  }
+
+  /** Records a permission that was approved without a user prompt. */
+  recordAutoApproved(request: PermissionRequest, option: PermissionOption): void {
+    if (this.finished) return;
+    const title = request.title.trim()
+      || request.description?.trim()
+      || "Permission";
+    this.autoApproved.push({
+      title,
+      option: option.name.trim() || option.optionId,
+    });
+    this.update({ autoApprovedCount: this.autoApproved.length });
+  }
+
+  /** Ends an auto-approval task with an error and stops the agent turn. */
+  async failAndStop(error: string): Promise<void> {
+    if (this.finished) return;
+    this.finish("error", error);
+    try {
+      await this.controller.cancel();
+    } catch {
+      // The task is already finished; cancellation is best effort.
+    }
+    if (!this.leaf) this.controller.dispose();
   }
 
   private async applyConfig(): Promise<string | undefined> {
@@ -332,6 +373,7 @@ export class AgentTask {
       ...(session?.stopReason ? { stopReason: session.stopReason } : {}),
       text: finalAssistantText(session),
       ...(error ? { error } : {}),
+      ...(this.autoApproved.length ? { autoApproved: [...this.autoApproved] } : {}),
       ...(this.request.config
         ? {
           config: {

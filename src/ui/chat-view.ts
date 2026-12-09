@@ -494,6 +494,12 @@ export class AgentBridgeChatView extends ItemView {
     const parts = [text];
     if (snapshot.agent) parts.push([snapshot.agent.name, snapshot.agent.version].filter(Boolean).join(" "));
     if (snapshot.authState === "unauthenticated") parts.push(strings.status.unauthenticated);
+    const task = this.taskId ? this.plugin.tasks.get(this.taskId) : undefined;
+    if (task?.state.approval === "auto") {
+      parts.push(task.state.autoApprovedCount
+        ? strings.status.autoApprovalCount(task.state.autoApprovedCount)
+        : strings.status.autoApproval);
+    }
     this.statusEl.textContent = parts.join(" · ");
     this.statusEl.dataset.state = state;
 

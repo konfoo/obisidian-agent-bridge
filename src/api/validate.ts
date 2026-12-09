@@ -27,6 +27,13 @@ export function validateTaskRequest(request: AgentBridgeTaskRequest): string | u
   ) {
     return "notify は always、when-hidden、none のいずれかを指定してください。";
   }
+  if (
+    request.approval !== undefined
+    && request.approval !== "manual"
+    && request.approval !== "auto"
+  ) {
+    return "approval は manual または auto を指定してください。";
+  }
   if (request.metadata !== undefined && (typeof request.metadata !== "object" || request.metadata === null || Array.isArray(request.metadata))) {
     return "metadata はオブジェクトで指定してください。";
   }

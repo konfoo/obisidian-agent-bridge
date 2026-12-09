@@ -49,6 +49,12 @@ describe("agent-bridge button block", () => {
     });
   });
 
+  it("rejects auto approval in note buttons", () => {
+    expect(parseButtonBlockConfig({ type: "button", text: "x", prompt: "y", approval: "auto" })).toEqual({
+      error: "approval はノート内ボタンでは指定できません。",
+    });
+  });
+
   it("rejects missing required fields", () => {
     expect(parseButtonBlockConfig({ type: "button", prompt: "x" })).toEqual({ error: "text にボタンの表示名を指定してください。" });
     expect(parseButtonBlockConfig({ type: "button", text: "x" })).toEqual({ error: "prompt に実行する内容を指定してください。" });

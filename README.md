@@ -50,7 +50,7 @@ Agent Bridge は ACP v2 を stdio で話すエージェントを別プロセス�
 
 1. Node.js と npm を用意します
 2. `npm install -g @agentclientprotocol/codex-acp` で `codex-acp` をインストールします
-3. 認証します。ChatGPT / SSO を使う場合は Codex CLI で `codex login` を実行します。API キーを使う場合は、設定の「Codex API キー」に `CODEX_API_KEY` の値を設定します
+3. 認証します。ChatGPT / SSO を使う場合は、Codex CLI などで事前に `codex login` を実行します
 4. Obsidian の設定を開き、「接続テスト」を実行します
 
 `codex-acp` と Codex 本体はプラグインに同梱していません。Node.js の PATH が Obsidian から見えない場合は、Advanced の「実行ファイル」に `codex-acp` のフルパスを指定してください。
@@ -58,8 +58,7 @@ Agent Bridge は ACP v2 を stdio で話すエージェントを別プロセス�
 認証について:
 
 - **ChatGPT / SSO**: プラグインはログイン操作を行いません。Codex CLI などで事前にログインした状態を使用し、接続テストでは `auth/status` の結果だけを表示します
-- **API キー**: 設定の「Codex API キー」を使います。`CODEX_API_KEY` としてエージェントに渡されます
-- **その他の環境変数**: `OPENAI_API_KEY`、`MODEL_PROVIDER`、`CODEX_CONFIG` などは Advanced の「環境変数」で指定できます
+- **環境変数**: `MODEL_PROVIDER`、`CODEX_CONFIG` など、エージェント固有の設定は Advanced の「環境変数」で指定できます
 - 接続テストは `auth/status` も確認し、ログイン済み・未ログイン・認証不要を表示します
 
 ## 対応エージェント
@@ -77,7 +76,6 @@ Claude Code は動作確認後にプリセットへ追加します。ACP v2 に�
 
 - **接続状態**: 「接続テスト」で `initialize` だけを実行し、エージェント名、バージョン、ACP v2、認証状態を確認します。セッション作成やプロンプト送信は行いません。
 - **Codex のセットアップ**: インストールコマンドとログイン手順を表示します。
-- **Codex API キー**: API キーで接続する場合に指定します。`CODEX_API_KEY` としてエージェントに渡され、設定ファイルに平文で保存されます。
 - **Vault を直接読み書きさせる**: 既定はオフ。オフの間、エージェントは Vault の外のフォルダー（既定 `~/Documents/agent-bridge`）で作業し、ノートは参照した分だけ渡ります。
 - **モデルと推論の強さ**: 通常はチャット画面のセレクターで変更します。設定画面では、新しい会話の初期値を固定する方法だけを案内します。
 - **診断ログ**: 接続のやり取りをプラグインのフォルダーに記録します。会話の内容も含まれるため、既定ではオフです。
@@ -130,6 +128,8 @@ config:
 
 `config` では `mode` と `collaboration_mode` を指定できません。タスクは設定のデフォルト値に固定されます。指定した場合はボタンを描画せずエラーになります。
 
+`approval` はノート内ボタンでは指定できません。自動承認は外部プラグイン API 専用です。指定した場合はボタンを描画せずインラインエラーになります。
+
 ボタンは常にタスクを開始します。不正な YAML、`text` や `prompt` の欠落、未対応の `workspace` などは、ボタンを描画せずインラインエラーになります。
 
 ボタンの実行状態は、プラグインが動いている間だけ復元されます。ノートを再描画しても状態は維持されますが、プラグインの再読み込みや Obsidian の再起動でリセットされます。
@@ -149,6 +149,7 @@ const task = await host?.api?.runTask({
   owner: "google-calendar",
   presentation: "on-demand",
   notify: "none",
+  approval: "auto",
   workspace: "vault",
   config: { model: "gpt-6-luna" },
 });
@@ -161,6 +162,8 @@ const task = await host?.api?.runTask({
 - `task.result` で結果を取得し、`task.cancel()` で中止します
 - `owner` で呼び出し元プラグインごとにタスクを識別し、`listTasks(owner)` と `cancelTasksByOwner(owner)` で管理できます
 - `notify` で確認待ち通知を制御できます（`always` / `when-hidden` / `none`、既定は `when-hidden`）
+- `approval: "auto"` を指定すると、`allow_once` の許可だけを自動選択してタスクを進めます。API 専用で、ノート内ボタンでは指定できません
+- 自動承認でも `allow_always` や mode 変更は選びません。`allow_once` がない場合や、エージェントが質問をした場合は `error` で停止します
 - 個々のタスクの表示・状態 UI は呼び出し側プラグインの責務です。Agent Bridge は実行と API handle を管理します
 - 権限要求・質問は、`focus()` で開いたタスクのチャットで応答します
 - タスクの `mode` / `collaboration_mode` は設定デフォルトに固定されます

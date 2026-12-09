@@ -74,19 +74,7 @@ export async function probeAgent(
       connection.connect(),
       Math.max(1, deadline - Date.now()),
     );
-    let authState: string | undefined;
-    try {
-      const status = await withTimeout(connection.authStatus(), authTimeoutMs);
-      authState = status.state !== "unknown"
-        ? status.state
-        : pushedAuthState
-          ?? await waitForAuthState(() => pushedAuthState, authTimeoutMs)
-          ?? status.state;
-    } catch {
-      // Authentication is optional; a missing answer does not invalidate the
-      // protocol check.
-      authState = pushedAuthState;
-    }
+    const authState = await readAuthState(connection, () => pushedAuthState, authTimeoutMs);
     return {
       ok: true,
       info,
@@ -111,6 +99,25 @@ function classifyProbeError(error: unknown): AgentProbeErrorKind {
   if (/auth|login|unauthorized/i.test(message)) return "auth";
   if (/failed to start the agent|spawn|enoent/i.test(message)) return "spawn";
   return "unknown";
+}
+
+async function readAuthState(
+  connection: AgentConnection,
+  readPushed: () => string | undefined,
+  timeoutMs: number,
+): Promise<string | undefined> {
+  try {
+    const status = await withTimeout(connection.authStatus(), timeoutMs);
+    return status.state !== "unknown"
+      ? status.state
+      : readPushed()
+        ?? await waitForAuthState(readPushed, timeoutMs)
+        ?? status.state;
+  } catch {
+    // Authentication is optional; a missing answer does not invalidate the
+    // protocol check.
+    return readPushed();
+  }
 }
 
 function waitForAuthState(

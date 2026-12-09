@@ -18,18 +18,3 @@ export function parseKeyValue(text: string): Record<string, string> {
   }
   return result;
 }
-
-/**
- * Builds the environment for an agent process. The dedicated API key field is
- * applied last so it wins over a duplicate CODEX_API_KEY in the advanced text.
- */
-export function buildAgentEnvironment(
-  base: NodeJS.ProcessEnv,
-  envText: string,
-  apiKey?: string,
-): NodeJS.ProcessEnv {
-  const env = { ...base, ...parseKeyValue(envText) };
-  const key = apiKey?.trim();
-  if (key) env.CODEX_API_KEY = key;
-  return env;
-}

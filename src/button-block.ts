@@ -32,6 +32,9 @@ export function parseButtonBlockConfig(value: unknown): ButtonBlockParseResult {
   if (value.id !== undefined && (typeof value.id !== "string" || value.id.trim().length === 0)) {
     return { error: "id は空でない文字列で指定してください。" };
   }
+  if (value.approval !== undefined) {
+    return { error: "approval はノート内ボタンでは指定できません。" };
+  }
 
   const workspace = parseWorkspace(value.workspace);
   if (workspace.error) return { error: workspace.error };

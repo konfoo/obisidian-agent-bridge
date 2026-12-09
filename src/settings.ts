@@ -13,7 +13,7 @@ import { join } from "node:path";
 import type AgentBridgePlugin from "./main";
 import type { SessionUsage } from "./session/state";
 import { probeAgent, type AgentProbeResult } from "./acp/probe";
-import { buildAgentEnvironment, parseLines } from "./settings-parsers";
+import { parseKeyValue, parseLines } from "./settings-parsers";
 import { copyText } from "./ui/clipboard";
 import {
   type MomentLike,
@@ -29,8 +29,6 @@ export interface AgentBridgeSettings {
   agentArgs: string;
   /** One `KEY=value` per line, added to the agent's environment. */
   agentEnv: string;
-  /** Convenience field for CODEX_API_KEY. Takes precedence over agentEnv. */
-  codexApiKey?: string;
   /** One `configId=value` per line, applied when a session starts. */
   sessionOptions: string;
   useVaultAsWorkspace: boolean;
@@ -72,7 +70,6 @@ const PROBE_SETTING_KEYS = new Set<keyof AgentBridgeSettings>([
   "agentCommand",
   "agentArgs",
   "agentEnv",
-  "codexApiKey",
   "useVaultAsWorkspace",
   "workspaceDir",
 ]);
@@ -88,7 +85,6 @@ export const DEFAULT_SETTINGS: AgentBridgeSettings = {
   agentCommand: "codex-acp",
   agentArgs: "",
   agentEnv: "",
-  codexApiKey: "",
   sessionOptions: "",
   useVaultAsWorkspace: false,
   workspaceDir: "",
@@ -259,7 +255,7 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
     this.renderCommand(body, "ChatGPT / SSO", CODEX_LOGIN_COMMAND);
     body.createDiv({
       cls: "agent-bridge-settings-note",
-      text: "ChatGPT / SSO は Codex CLI でログインします。API キーを使う場合は、下の「Codex API キー」に設定してください。",
+      text: "ChatGPT / SSO は Codex CLI などで事前にログインしてください。プラグインはログイン操作を行いません。",
     });
     body.createDiv({
       cls: "agent-bridge-settings-note",
@@ -314,7 +310,7 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
       case "auth":
         container.createDiv({
           cls: "agent-bridge-settings-note",
-          text: "エージェントのログインが必要です。Codex CLI でログインするか、上の「Codex API キー」を設定してから、もう一度接続テストを実行してください。",
+          text: "エージェントのログインが必要です。Codex CLI などでログインしてから、もう一度接続テストを実行してください。",
         });
         this.renderCommand(container, "ChatGPT / SSO", CODEX_LOGIN_COMMAND);
         break;
@@ -358,11 +354,7 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
         {
           command: this.plugin.settings.agentCommand,
           args: parseLines(this.plugin.settings.agentArgs),
-          env: buildAgentEnvironment(
-            process.env,
-            this.plugin.settings.agentEnv,
-            this.plugin.settings.codexApiKey,
-          ),
+          env: { ...process.env, ...parseKeyValue(this.plugin.settings.agentEnv) },
           cwd: this.plugin.resolveWorkspaceDir(),
         },
         { name: "agent-bridge", version: this.plugin.manifest.version },
@@ -394,11 +386,6 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
             name: "Codex のセットアップ",
             id: "codex-setup",
             render: (setting) => this.renderCodexSetup(setting),
-          },
-          {
-            name: "Codex API キー（任意）",
-            desc: "OpenAI API キーで接続する場合に指定します。CODEX_API_KEY としてエージェントに渡されます。設定ファイルに平文で保存されます。ChatGPT / SSO を使う場合は空欄のままにしてください。",
-            control: { type: "secret", key: "codexApiKey" },
           },
         ],
       },
@@ -516,7 +503,7 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
           },
           {
             name: "環境変数",
-            desc: "1行に1つの KEY=value を書きます。API キーなどを指定する場合に使います。設定ファイルに平文で保存されます。",
+            desc: "1行に1つの KEY=value を書きます。エージェント固有の環境変数を指定する場合に使います。設定ファイルに平文で保存されます。",
             control: { type: "textarea", key: "agentEnv", rows: 4 },
           },
           {

@@ -14,7 +14,11 @@ import {
 } from "obsidian";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { AgentConnection } from "./acp/connection";
+import {
+  AgentConnection,
+  type PermissionOption,
+  type PermissionRequest,
+} from "./acp/connection";
 import { expandHome } from "./acp/command";
 import { AgentBridgeApiHost } from "./api/host";
 import type { AgentBridgeApi } from "./api/types";
@@ -29,7 +33,7 @@ import {
   DEFAULT_WORKSPACE_DIR,
   type AgentBridgeSettings,
 } from "./settings";
-import { buildAgentEnvironment, parseKeyValue, parseLines } from "./settings-parsers";
+import { parseKeyValue, parseLines } from "./settings-parsers";
 import { textOf, type SessionState, type SessionUsage } from "./session/state";
 import { type MomentLike, resolveExportDestination } from "./export-template";
 import { sessionToMarkdown, type TranscriptMeta } from "./ui/transcript";
@@ -189,6 +193,10 @@ export default class AgentBridgePlugin extends Plugin {
     rememberSession?: boolean;
     autoExport?: boolean;
     lockedConfig?: { categories?: string[]; configIds?: string[] };
+    autoApprovePermissions?: boolean;
+    stopOnElicitation?: boolean;
+    onPermissionAutoApproved?: (request: PermissionRequest, option: PermissionOption) => void;
+    onAutoApprovalBlocked?: (reason: "permission" | "elicitation", detail: string) => void;
   } = {}): ChatController {
     const logging = this.settings.diagnosticLog;
     if (logging && !this.diagnostic.isOpen) void this.openDiagnostics();
@@ -221,6 +229,10 @@ export default class AgentBridgePlugin extends Plugin {
       loadUsage: (sessionId) => this.settings.sessionUsage?.[sessionId],
       lockedConfig: options.lockedConfig,
       configOptions: parseKeyValue(this.settings.sessionOptions),
+      autoApprovePermissions: options.autoApprovePermissions,
+      stopOnElicitation: options.stopOnElicitation,
+      onPermissionAutoApproved: options.onPermissionAutoApproved,
+      onAutoApprovalBlocked: options.onAutoApprovalBlocked,
       autoReconnect: {
         enabled: this.settings.autoReconnect,
         maxAttempts: this.settings.autoReconnectMaxAttempts,
@@ -232,11 +244,7 @@ export default class AgentBridgePlugin extends Plugin {
           {
             command: this.settings.agentCommand,
             args: parseLines(this.settings.agentArgs),
-            env: buildAgentEnvironment(
-              process.env,
-              this.settings.agentEnv,
-              this.settings.codexApiKey,
-            ),
+            env: { ...process.env, ...parseKeyValue(this.settings.agentEnv) },
           },
           {
             ...handlers,
@@ -259,14 +267,21 @@ export default class AgentBridgePlugin extends Plugin {
   /** Starts a task, either in a chat tab or headless (on-demand). */
   runTask(request: TaskRequest): AgentTask {
     const id = crypto.randomUUID();
+    let task: AgentTask | undefined;
     const controller = this.createChatController({
       cwd: this.resolveTaskWorkspace(request.workspace),
       restoreSession: false,
       rememberSession: false,
       autoExport: false,
       lockedConfig: TASK_LOCKED_CONFIG,
+      autoApprovePermissions: request.approval === "auto",
+      stopOnElicitation: request.approval === "auto",
+      onPermissionAutoApproved: (permission, option) => task?.recordAutoApproved(permission, option),
+      onAutoApprovalBlocked: (_reason, detail) => {
+        void task?.failAndStop(detail);
+      },
     });
-    const task = new AgentTask(id, request, controller, (taskId) => this.openTaskView(taskId));
+    task = new AgentTask(id, request, controller, (taskId) => this.openTaskView(taskId));
     this.tasks.set(id, task);
     task.subscribe((state) => this.syncTaskNotice(task, state));
     if ((request.presentation ?? "tab") === "on-demand") {
