@@ -1,10 +1,10 @@
-# Spec Delta
+# agent-configuration Specification
 
 ## Purpose
 
 Defines how users configure and verify the local ACP agent, including the supported agent setup, authentication policy, and connection diagnostics.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Settings present a Codex setup path
 

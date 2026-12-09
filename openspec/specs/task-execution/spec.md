@@ -1,10 +1,10 @@
-# Spec Delta
+# task-execution Specification
 
 ## Purpose
 
 Defines how API-created tasks execute when the caller requests unattended operation, including permission handling, question handling, and the observable task state.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Task approval mode is selected per task
 
