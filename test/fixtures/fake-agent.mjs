@@ -350,6 +350,27 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
       ],
     });
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `permission:${response.outcome.outcome}:${response.outcome.optionId ?? ""}` } });
+  } else if (message.startsWith("form-multi")) {
+    const ask = (label) => ctx.client.request(acp.methods.client.elicitation.create, {
+      sessionId,
+      mode: "form",
+      message: label,
+      requestedSchema: { type: "object", properties: { env: { type: "string", title: "Environment" } }, required: ["env"] },
+    });
+    await Promise.all([ask("First question"), ask("Second question")]);
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "form-multi:done" } });
+  } else if (message.startsWith("form-long")) {
+    const properties = {};
+    for (let i = 1; i <= 30; i += 1) {
+      properties[`field${i}`] = { type: "string", title: `Field ${i}` };
+    }
+    const response = await ctx.client.request(acp.methods.client.elicitation.create, {
+      sessionId,
+      mode: "form",
+      message: "Long form",
+      requestedSchema: { type: "object", properties, required: ["field1"] },
+    });
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `form-long:${response.action}` } });
   } else if (message.startsWith("form")) {
     const response = await ctx.client.request(acp.methods.client.elicitation.create, {
       sessionId,

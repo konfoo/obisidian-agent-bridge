@@ -41,8 +41,10 @@ import {
 import { copyText } from "./clipboard";
 import { isDiffBlock, renderDiffBlock } from "./diff";
 import { turnMarkdown } from "./transcript";
-import { ConfirmModal, ElicitationModal, SessionHistoryModal } from "./modals";
-import { ElicitationCoordinator } from "./elicitation";
+import { ConfirmModal, SessionHistoryModal } from "./modals";
+import { collectElicitationAnswers } from "./elicitation";
+import { adjustScrollForDockChange, estimateElicitationFieldHeight, packElicitationSteps } from "./elicitation-layout";
+import type { ElicitationFormRequest, ElicitationProperty, ElicitationResponse } from "../acp/connection";
 import { extractImageTargets, extractWikiLinks, isInsideCode, type ImageTarget } from "../wiki/links";
 import { strings } from "./strings";
 
@@ -139,7 +141,22 @@ export class AgentBridgeChatView extends ItemView {
   private readonly entityComponents = new WeakMap<HTMLElement, Component>();
   private markdownSettled = false;
   private permissionKey?: number;
-  private readonly elicitations: ElicitationCoordinator;
+  private elicitationKey?: number;
+  private elicitationCount = 1;
+  private elicitationRequest?: ElicitationFormRequest;
+  private elicitationValues = new Map<string, unknown>();
+  private elicitationFields: string[] = [];
+  private elicitationSteps: string[][] = [];
+  private elicitationStep = 0;
+  private elicitationReview = false;
+  private elicitationCollapsed = false;
+  private elicitationError?: string;
+  private elicitationDirty = true;
+  private dockObserver?: ResizeObserver;
+  private dockHeight = 0;
+  private lastScrollTop = 0;
+  private lastScrollHeight = 0;
+  private lastClientHeight = 0;
   private inputsSignature = "";
   private commandMenuSignature = "";
   private commandMenuIndex = 0;
@@ -156,6 +173,8 @@ export class AgentBridgeChatView extends ItemView {
   private rootEl!: HTMLElement;
   private statusEl!: HTMLElement;
   private bannerEl!: HTMLElement;
+  private interactionDockEl!: HTMLElement;
+  private elicitationEl!: HTMLElement;
   private previousEl!: HTMLElement;
   private previousSignature = "";
   private subagentsEl!: HTMLElement;
@@ -185,14 +204,6 @@ export class AgentBridgeChatView extends ItemView {
     private readonly plugin: AgentBridgePlugin,
   ) {
     super(leaf);
-    this.elicitations = new ElicitationCoordinator({
-      open: (request, onSubmit) => {
-        const modal = new ElicitationModal(this.app, request, onSubmit);
-        modal.open();
-        return modal;
-      },
-      answer: (response) => this.controller?.answerElicitation(response),
-    });
   }
 
   override getViewType(): string {
@@ -236,7 +247,6 @@ export class AgentBridgeChatView extends ItemView {
     this.frame = 0;
     this.timer = 0;
     this.unsubscribe?.();
-    this.elicitations.clear();
     const task = this.taskId ? this.plugin.tasks.get(this.taskId) : undefined;
     if (this.taskId) this.plugin.detachTaskLeaf(this.taskId, this.leaf);
     task?.detachView(this.leaf);
@@ -361,8 +371,13 @@ export class AgentBridgeChatView extends ItemView {
     this.timelineEl = this.scrollerEl.createDiv({ cls: "agent-bridge-timeline" });
     this.subagentsEl = this.scrollerEl.createDiv({ cls: "agent-bridge-subagents" });
 
-    this.permissionEl = this.rootEl.createDiv({ cls: "agent-bridge-permission" });
+    this.interactionDockEl = this.rootEl.createDiv({ cls: "agent-bridge-interaction-dock" });
+    this.permissionEl = this.interactionDockEl.createDiv({ cls: "agent-bridge-permission" });
+    this.elicitationEl = this.interactionDockEl.createDiv({ cls: "agent-bridge-elicitation" });
     this.inputsEl = this.rootEl.createDiv({ cls: "agent-bridge-inputs" });
+    this.dockObserver = new ResizeObserver(() => this.syncDockScroll());
+    this.dockObserver.observe(this.interactionDockEl);
+    this.register(() => this.dockObserver?.disconnect());
 
     const composer = this.rootEl.createDiv({ cls: "agent-bridge-composer" });
     this.skillEl = composer.createDiv({ cls: "agent-bridge-skills" });
@@ -408,6 +423,7 @@ export class AgentBridgeChatView extends ItemView {
     });
     this.registerDomEvent(this.scrollerEl, "scroll", () => {
       this.stickToBottom = this.scrollerEl.scrollHeight - this.scrollerEl.scrollTop - this.scrollerEl.clientHeight < 80;
+      this.captureScrollState();
     });
     this.registerDomEvent(this.sendButton, "click", () => void this.send(false));
     this.registerDomEvent(this.queueButton, "click", () => void this.send(true));
@@ -436,6 +452,7 @@ export class AgentBridgeChatView extends ItemView {
   }
 
   private render(snapshot: ChatSnapshot): void {
+    this.captureScrollState();
     const sessionId = snapshot.session?.sessionId;
     if (sessionId !== this.lastSessionId) {
       this.lastSessionId = sessionId;
@@ -462,7 +479,7 @@ export class AgentBridgeChatView extends ItemView {
     this.renderTimeline(snapshot);
     this.renderSubagents(snapshot);
     this.renderPermission(snapshot);
-    this.elicitations.sync(snapshot.elicitation);
+    this.renderElicitation(snapshot);
     this.renderInputs(snapshot);
     this.renderComposer(snapshot);
     this.renderConfigOptions(snapshot);
@@ -470,6 +487,7 @@ export class AgentBridgeChatView extends ItemView {
     this.renderSkills();
     this.renderImages();
     if (this.stickToBottom) this.scrollerEl.scrollTop = this.scrollerEl.scrollHeight;
+    this.syncDockScroll();
   }
 
   private renderStatus(snapshot: ChatSnapshot): void {
@@ -921,6 +939,349 @@ export class AgentBridgeChatView extends ItemView {
     if (previous) previous.replaceWith(card);
     else el.appendChild(card);
 
+  }
+
+  private captureScrollState(): void {
+    if (!this.scrollerEl) return;
+    this.lastScrollTop = this.scrollerEl.scrollTop;
+    this.lastScrollHeight = this.scrollerEl.scrollHeight;
+    this.lastClientHeight = this.scrollerEl.clientHeight;
+  }
+
+  private syncDockScroll(): void {
+    if (!this.scrollerEl || !this.interactionDockEl) return;
+    const nextHeight = this.interactionDockEl.offsetHeight;
+    if (nextHeight === this.dockHeight) return;
+    const nextTop = adjustScrollForDockChange({
+      scrollTop: this.lastScrollTop,
+      previousScrollHeight: this.lastScrollHeight,
+      previousClientHeight: this.lastClientHeight,
+      nextScrollHeight: this.scrollerEl.scrollHeight,
+      nextClientHeight: this.scrollerEl.clientHeight,
+    });
+    this.dockHeight = nextHeight;
+    this.scrollerEl.scrollTop = nextTop;
+    this.captureScrollState();
+  }
+
+  private renderElicitation(snapshot: ChatSnapshot): void {
+    const pending = snapshot.elicitation;
+    const count = snapshot.elicitationCount ?? (pending ? 1 : 0);
+    if (!pending) {
+      if (this.elicitationKey !== undefined) this.resetElicitation();
+      return;
+    }
+    if (pending.key !== this.elicitationKey || count !== this.elicitationCount) {
+      this.startElicitation(pending.request, pending.key, count);
+      return;
+    }
+    this.elicitationCount = count;
+    if (this.elicitationDirty) this.drawElicitation();
+  }
+
+  private startElicitation(request: ElicitationFormRequest, key: number, count: number): void {
+    this.elicitationKey = key;
+    this.elicitationCount = count;
+    this.elicitationRequest = request;
+    this.elicitationFields = Object.keys(request.properties);
+    this.elicitationValues = new Map();
+    for (const name of this.elicitationFields) {
+      const property = request.properties[name] as ElicitationProperty;
+      const choices = this.choiceValues(property);
+      if (property.type === "boolean") {
+        this.elicitationValues.set(name, Boolean(property.default));
+      } else if (choices && this.isMulti(property)) {
+        this.elicitationValues.set(name, Array.isArray(property.default) ? property.default : []);
+      } else if (choices) {
+        this.elicitationValues.set(name, property.default === undefined ? "" : String(property.default));
+      } else {
+        this.elicitationValues.set(name, property.default === undefined ? "" : String(property.default));
+      }
+    }
+    this.elicitationStep = 0;
+    this.elicitationReview = false;
+    this.elicitationCollapsed = false;
+    this.elicitationError = undefined;
+    this.elicitationDirty = true;
+    this.planElicitation();
+  }
+
+  private resetElicitation(): void {
+    this.elicitationEl.empty();
+    this.elicitationEl.removeClass("is-visible");
+    this.elicitationKey = undefined;
+    this.elicitationRequest = undefined;
+    this.elicitationValues.clear();
+    this.elicitationFields = [];
+    this.elicitationSteps = [];
+    this.elicitationStep = 0;
+    this.elicitationReview = false;
+    this.elicitationCollapsed = false;
+    this.elicitationError = undefined;
+    this.elicitationDirty = true;
+  }
+
+  private planElicitation(): void {
+    const request = this.elicitationRequest;
+    if (!request) return;
+    const heights = new Map<string, number>();
+    let total = 0;
+    for (const name of this.elicitationFields) {
+      const property = request.properties[name] as ElicitationProperty;
+      const height = estimateElicitationFieldHeight(property) + 8;
+      heights.set(name, height);
+      total += height;
+    }
+    const viewport = this.contentEl.win.innerHeight || 800;
+    const target = viewport * 0.28;
+    const max = viewport * 0.5;
+    this.elicitationSteps = total <= max
+      ? [this.elicitationFields]
+      : packElicitationSteps(this.elicitationFields, (name) => heights.get(name) ?? 0, target);
+    if (this.elicitationSteps.length === 0) this.elicitationSteps = [[]];
+    this.elicitationStep = 0;
+    this.elicitationReview = false;
+    this.elicitationDirty = true;
+    this.drawElicitation();
+  }
+
+  private drawElicitation(): void {
+    const request = this.elicitationRequest;
+    if (!request) return;
+    this.elicitationEl.empty();
+    this.elicitationEl.addClass("is-visible");
+    const card = this.elicitationEl.createDiv({ cls: "agent-bridge-elicitation-card" });
+    const header = card.createDiv({ cls: "agent-bridge-elicitation-header" });
+    header.createSpan({ cls: "agent-bridge-elicitation-title", text: strings.elicitation.heading });
+    const meta: string[] = [];
+    if (this.elicitationCount > 1) meta.push(`1 / ${this.elicitationCount}`);
+    if (this.elicitationSteps.length > 1) {
+      meta.push(this.elicitationReview ? "確認" : `${this.elicitationStep + 1} / ${this.elicitationSteps.length}`);
+    }
+    if (meta.length > 0) header.createSpan({ cls: "agent-bridge-elicitation-progress", text: meta.join(" · ") });
+    const toggle = header.createEl("button", {
+      cls: "agent-bridge-elicitation-toggle",
+      text: this.elicitationCollapsed ? "開く" : "折りたたむ",
+    });
+    toggle.addEventListener("click", () => {
+      this.elicitationCollapsed = !this.elicitationCollapsed;
+      this.elicitationDirty = true;
+      this.drawElicitation();
+      this.syncDockScroll();
+    });
+
+    if (this.elicitationCollapsed) {
+      const current = this.currentStepFields()[0];
+      if (current) {
+        card.createDiv({
+          cls: "agent-bridge-elicitation-collapsed",
+          text: `${this.fieldLabel(current)} · 回答済み ${this.answeredCount()}件`,
+        });
+      }
+      return;
+    }
+
+    if (request.message) {
+      card.createDiv({ cls: "agent-bridge-elicitation-message", text: request.message });
+    }
+    if (this.elicitationError) {
+      card.createDiv({ cls: "agent-bridge-elicitation-error", text: this.elicitationError });
+    }
+
+    const body = card.createDiv({ cls: "agent-bridge-elicitation-body" });
+    if (this.elicitationReview) {
+      const summary = body.createDiv({ cls: "agent-bridge-elicitation-summary" });
+      for (const name of this.elicitationFields) {
+        const row = summary.createDiv({ cls: "agent-bridge-elicitation-summary-row" });
+        row.createSpan({ cls: "agent-bridge-elicitation-summary-label", text: this.fieldLabel(name) });
+        row.createSpan({ cls: "agent-bridge-elicitation-summary-value", text: this.fieldValueLabel(name) });
+      }
+    } else {
+      for (const name of this.currentStepFields()) {
+        const property = request.properties[name] as ElicitationProperty;
+        this.createElicitationField(body, name, property);
+      }
+    }
+
+    const footer = card.createDiv({ cls: "agent-bridge-elicitation-actions" });
+    if (this.elicitationReview) {
+      this.addElicitationButton(footer, "戻る", () => {
+        this.elicitationReview = false;
+        this.elicitationError = undefined;
+        this.elicitationDirty = true;
+        this.drawElicitation();
+        this.syncDockScroll();
+      });
+      this.addElicitationButton(footer, "回答する", () => this.submitElicitation(), true);
+    } else if (this.elicitationSteps.length > 1) {
+      if (this.elicitationStep > 0) {
+        this.addElicitationButton(footer, "戻る", () => {
+          this.elicitationStep -= 1;
+          this.elicitationError = undefined;
+          this.elicitationDirty = true;
+          this.drawElicitation();
+          this.syncDockScroll();
+        });
+      }
+      this.addElicitationButton(
+        footer,
+        this.elicitationStep >= this.elicitationSteps.length - 1 ? "確認" : "次へ",
+        () => this.nextElicitationStep(),
+        true,
+      );
+    } else {
+      this.addElicitationButton(footer, "回答する", () => this.submitElicitation(), true);
+    }
+    this.addElicitationButton(footer, "回答しない", () => this.finishElicitation({ action: "decline" }));
+    this.addElicitationButton(footer, "キャンセル", () => this.finishElicitation({ action: "cancel" }));
+    this.elicitationDirty = false;
+  }
+
+  private addElicitationButton(
+    container: HTMLElement,
+    label: string,
+    action: () => void,
+    primary = false,
+  ): void {
+    const button = container.createEl("button", {
+      cls: `agent-bridge-button${primary ? " mod-cta" : ""}`,
+      text: label,
+    });
+    button.addEventListener("click", action);
+  }
+
+  private currentStepFields(): string[] {
+    return this.elicitationSteps[this.elicitationStep] ?? [];
+  }
+
+  private nextElicitationStep(): void {
+    const missing = this.missingFields(this.currentStepFields());
+    if (missing.length > 0) {
+      this.elicitationError = strings.elicitation.required(missing.join("、"));
+      this.elicitationDirty = true;
+      this.drawElicitation();
+      this.syncDockScroll();
+      return;
+    }
+    if (this.elicitationStep >= this.elicitationSteps.length - 1) {
+      this.elicitationReview = true;
+    } else {
+      this.elicitationStep += 1;
+    }
+    this.elicitationError = undefined;
+    this.elicitationDirty = true;
+    this.drawElicitation();
+    this.syncDockScroll();
+  }
+
+  private submitElicitation(): void {
+    const request = this.elicitationRequest;
+    if (!request) return;
+    const { content, missing } = collectElicitationAnswers(request, this.elicitationValues);
+    if (missing.length > 0) {
+      const missingFields = this.elicitationFields.filter((name) => missing.includes(this.fieldLabel(name)));
+      const field = missingFields[0];
+      const index = field ? this.elicitationSteps.findIndex((step) => step.includes(field)) : -1;
+      if (index >= 0) this.elicitationStep = index;
+      this.elicitationReview = false;
+      this.elicitationError = strings.elicitation.required(missing.join("、"));
+      this.elicitationDirty = true;
+      this.drawElicitation();
+      this.syncDockScroll();
+      return;
+    }
+    this.finishElicitation({ action: "accept", content });
+  }
+
+  private finishElicitation(response: ElicitationResponse): void {
+    this.controller?.answerElicitation(response);
+    this.resetElicitation();
+  }
+
+  private missingFields(fields: string[]): string[] {
+    const request = this.elicitationRequest;
+    if (!request) return [];
+    const { missing } = collectElicitationAnswers(request, this.elicitationValues);
+    return fields
+      .filter((name) => missing.includes(this.fieldLabel(name)))
+      .map((name) => this.fieldLabel(name));
+  }
+
+  private answeredCount(): number {
+    const request = this.elicitationRequest;
+    if (!request) return 0;
+    return this.elicitationFields.filter((name) => {
+      const value = this.elicitationValues.get(name);
+      return value !== "" && value !== undefined && value !== null && (!Array.isArray(value) || value.length > 0);
+    }).length;
+  }
+
+  private fieldLabel(name: string): string {
+    const property = this.elicitationRequest?.properties[name] as ElicitationProperty | undefined;
+    return property?.title?.trim() || name;
+  }
+
+  private fieldValueLabel(name: string): string {
+    const value = this.elicitationValues.get(name);
+    if (Array.isArray(value)) return value.length ? value.join(", ") : "（未入力）";
+    if (typeof value === "boolean") return value ? "はい" : "いいえ";
+    return value === undefined || value === "" ? "（未入力）" : String(value);
+  }
+
+  private choiceValues(property: ElicitationProperty): { value: unknown; label: string }[] | null {
+    const choices = [...(property.anyOf ?? []), ...(property.oneOf ?? [])].filter((option) => option.const !== undefined);
+    const fromEnum = (property.enum ?? []).map((value) => ({ value, label: String(value) }));
+    if (choices.length > 0) {
+      return choices.map((option) => ({ value: option.const, label: option.title ?? String(option.const) }));
+    }
+    return fromEnum.length > 0 ? fromEnum : null;
+  }
+
+  private isMulti(property: ElicitationProperty): boolean {
+    return property.type !== "string" && this.choiceValues(property) !== null;
+  }
+
+  private createElicitationField(container: HTMLElement, name: string, property: ElicitationProperty): HTMLElement {
+    const field = container.createDiv({ cls: "agent-bridge-elicitation-field" });
+    const label = field.createDiv({ cls: "agent-bridge-elicitation-label" });
+    label.createSpan({ text: property.title?.trim() || name });
+    if (this.elicitationRequest?.required.includes(name)) label.createSpan({ cls: "agent-bridge-required", text: " *" });
+    const choices = this.choiceValues(property);
+
+    if (property.type === "boolean") {
+      const input = field.createEl("input", { type: "checkbox" });
+      input.checked = Boolean(this.elicitationValues.get(name));
+      input.addEventListener("change", () => this.elicitationValues.set(name, input.checked));
+    } else if (choices && this.isMulti(property)) {
+      const group = field.createDiv({ cls: "agent-bridge-elicitation-options" });
+      const selected = new Set((this.elicitationValues.get(name) as unknown[]) ?? []);
+      for (const choice of choices) {
+        const row = group.createDiv({ cls: "agent-bridge-elicitation-option" });
+        const input = row.createEl("input", { type: "checkbox" });
+        input.checked = selected.has(choice.value);
+        input.addEventListener("change", () => {
+          if (input.checked) selected.add(choice.value);
+          else selected.delete(choice.value);
+          this.elicitationValues.set(name, [...selected]);
+        });
+        row.createSpan({ text: choice.label });
+      }
+    } else if (choices) {
+      const select = field.createEl("select", { cls: "dropdown" });
+      select.createEl("option", { value: "", text: strings.elicitation.selectPlaceholder });
+      for (const choice of choices) {
+        select.createEl("option", { value: String(choice.value), text: choice.label });
+      }
+      select.value = String(this.elicitationValues.get(name) ?? "");
+      select.addEventListener("change", () => this.elicitationValues.set(name, select.value));
+    } else {
+      const input = field.createEl("input", {
+        type: property.type === "number" || property.type === "integer" ? "number" : "text",
+      });
+      input.value = String(this.elicitationValues.get(name) ?? "");
+      input.addEventListener("input", () => this.elicitationValues.set(name, input.value));
+    }
+    return field;
   }
 
   private renderPermission(snapshot: ChatSnapshot): void {

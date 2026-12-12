@@ -125,6 +125,8 @@ export interface ChatSnapshot {
   /** Requests are answered one at a time, in arrival order. */
   permission?: PendingPermission;
   elicitation?: PendingElicitation;
+  /** Total number of queued elicitation requests, including the active one. */
+  elicitationCount?: number;
 }
 
 /**
@@ -1060,13 +1062,14 @@ export class ChatController {
     this.patch({
       permission: this.permissionQueue[0]?.pending,
       elicitation: this.elicitationQueue[0]?.pending,
+      elicitationCount: this.elicitationQueue.length || undefined,
     });
   }
 
   private rejectPending(): void {
     for (const next of this.permissionQueue.splice(0)) next.resolve({ outcome: { outcome: "cancelled" } });
     for (const next of this.elicitationQueue.splice(0)) next.resolve({ action: "cancel" });
-    this.patch({ permission: undefined, elicitation: undefined });
+    this.patch({ permission: undefined, elicitation: undefined, elicitationCount: undefined });
   }
 
   private reportFatal(detail: string): void {

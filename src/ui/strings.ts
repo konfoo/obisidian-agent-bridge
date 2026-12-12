@@ -165,6 +165,7 @@ export const strings = {
     submit: "回答",
     decline: "回答しない",
     cancel: "キャンセル",
+    selectPlaceholder: "選択してください",
     required: (fields: string): string => `必須項目を入力してください: ${fields}`,
   },
   notice: {

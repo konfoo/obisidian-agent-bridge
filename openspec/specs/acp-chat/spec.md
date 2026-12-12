@@ -141,3 +141,100 @@ The chat SHALL show connecting, running, waiting, idle, disconnected, replaying,
 #### Scenario: The agent is not authenticated
 - **WHEN** the agent reports an authentication requirement
 - **THEN** the chat shows an external-login hint and does not start a login flow
+
+
+### Requirement: Elicitation forms are inline in the chat
+
+The chat SHALL render elicitation forms inside the conversation view rather than in a separate modal window. The form SHALL remain usable while the conversation is visible.
+
+#### Scenario: An elicitation arrives
+- **WHEN** the agent requests structured input
+- **THEN** the form appears inline in the chat
+
+#### Scenario: The user scrolls the chat
+- **WHEN** the inline form is open
+- **THEN** the form remains part of the chat layout
+
+### Requirement: Long forms are split by height
+
+The inline form SHALL show all fields when they fit within the height budget. When they do not fit, the form SHALL split fields into steps whose target height is approximately 28% of the viewport, with a maximum card height of approximately 50% of the viewport.
+
+#### Scenario: A short form fits
+- **WHEN** the fields fit within the card height budget
+- **THEN** all fields are shown without step navigation
+
+#### Scenario: A long form does not fit
+- **WHEN** the fields exceed the card height budget
+- **THEN** the form shows a subset of fields per step and provides Back and Next actions
+
+### Requirement: Long forms provide a review step
+
+When the form is split into steps, the final step SHALL review the answers and allow the user to return to earlier steps before submitting.
+
+#### Scenario: The user reaches the end
+- **WHEN** the user advances past the last field step
+- **THEN** the form shows a review of the answers
+
+#### Scenario: The user changes an answer
+- **WHEN** the user returns from review to an earlier step
+- **THEN** the form restores the entered values
+
+### Requirement: Required fields are validated at step boundaries
+
+The form SHALL validate required fields when advancing a step and again before submitting. Invalid submission SHALL keep the form open and identify the missing fields.
+
+#### Scenario: A required field is empty
+- **WHEN** the user advances with an unanswered required field
+- **THEN** the form stays on that step and shows an error
+
+#### Scenario: Review finds a missing field
+- **WHEN** the user submits from review with a missing required field
+- **THEN** the form moves to the relevant step and shows the error
+
+### Requirement: The inline form can be collapsed
+
+The form SHALL provide a collapse and restore control. Collapsing SHALL keep the current question visible and SHALL show how many answers have been entered.
+
+#### Scenario: The user collapses the form
+- **WHEN** the user activates collapse
+- **THEN** the fields are hidden but the current question and answered count remain visible
+
+#### Scenario: The user restores the form
+- **WHEN** the user activates restore
+- **THEN** the fields and entered values return
+
+### Requirement: Multiple elicitation requests are sequential
+
+When more than one elicitation is queued, the chat SHALL show one form at a time and SHALL display progress such as `1 / N`. Answering the current request SHALL advance to the next request.
+
+#### Scenario: Two elicitations are queued
+- **WHEN** the second request arrives while the first is open
+- **THEN** the chat shows `1 / 2` and continues with the first form
+
+#### Scenario: The first request is answered
+- **WHEN** the user submits or declines the first form
+- **THEN** the next request becomes the active form
+
+### Requirement: Inline height changes preserve the chat position
+
+When the inline form appears, changes step, collapses, restores, or closes, the chat SHALL preserve the visible conversation position. Users at the bottom SHALL remain at the bottom; users reading earlier messages SHALL remain anchored to the same content.
+
+#### Scenario: The user is at the bottom
+- **WHEN** the form changes height
+- **THEN** the chat remains scrolled to the bottom
+
+#### Scenario: The user is reading earlier messages
+- **WHEN** the form changes height
+- **THEN** the visible earlier messages remain in place
+
+### Requirement: Inline forms do not introduce horizontal shift
+
+The inline form and its height changes SHALL NOT change the chat content width or introduce horizontal scrolling. Long labels and values SHALL wrap within the card.
+
+#### Scenario: The form appears
+- **WHEN** the inline form is shown
+- **THEN** the chat content width remains stable
+
+#### Scenario: A label is long
+- **WHEN** a field label or value is longer than the card width
+- **THEN** it wraps without horizontal scrolling

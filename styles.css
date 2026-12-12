@@ -63,7 +63,10 @@
 
 .agent-bridge-scroller {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
   padding: var(--size-4-3);
 }
 
@@ -1098,4 +1101,166 @@
   margin: var(--size-4-2) 0;
   color: var(--text-error);
   font-size: var(--font-ui-small);
+}
+
+/* Inline elicitation */
+
+.agent-bridge-interaction-dock {
+  flex: none;
+  min-width: 0;
+}
+
+.agent-bridge-interaction-dock:empty {
+  display: none;
+}
+
+.agent-bridge-elicitation {
+  display: none;
+  padding: 0 var(--size-4-3) var(--size-2-2);
+}
+
+.agent-bridge-elicitation.is-visible {
+  display: block;
+}
+
+.agent-bridge-elicitation-card {
+  display: flex;
+  flex-direction: column;
+  max-height: 50vh;
+  min-width: 0;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.agent-bridge-elicitation-header {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  padding: var(--size-4-2) var(--size-4-3);
+  border-bottom: 1px solid var(--background-modifier-border);
+  min-width: 0;
+}
+
+.agent-bridge-elicitation-title {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  flex: 1;
+  min-width: 0;
+}
+
+.agent-bridge-elicitation-progress {
+  flex: none;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.agent-bridge-elicitation-toggle {
+  flex: none;
+  font-size: var(--font-ui-smaller);
+}
+
+.agent-bridge-elicitation-collapsed {
+  padding: var(--size-4-2) var(--size-4-3);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  overflow-wrap: anywhere;
+}
+
+.agent-bridge-elicitation-message {
+  padding: var(--size-4-2) var(--size-4-3) 0;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-bridge-elicitation-error {
+  margin: var(--size-2-2) var(--size-4-3) 0;
+  color: var(--text-error);
+  font-size: var(--font-ui-small);
+  overflow-wrap: anywhere;
+}
+
+.agent-bridge-elicitation-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--size-4-2) var(--size-4-3);
+}
+
+.agent-bridge-elicitation-field {
+  margin-bottom: var(--size-4-2);
+  min-width: 0;
+}
+
+.agent-bridge-elicitation-field:last-child {
+  margin-bottom: 0;
+}
+
+.agent-bridge-elicitation-label {
+  display: flex;
+  gap: var(--size-2-1);
+  margin-bottom: var(--size-2-1);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+  overflow-wrap: anywhere;
+}
+
+.agent-bridge-required {
+  color: var(--text-error);
+}
+
+.agent-bridge-elicitation-field input[type="text"],
+.agent-bridge-elicitation-field input[type="number"],
+.agent-bridge-elicitation-field select {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.agent-bridge-elicitation-options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-1);
+}
+
+.agent-bridge-elicitation-option {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-bridge-elicitation-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-1);
+}
+
+.agent-bridge-elicitation-summary-row {
+  display: flex;
+  gap: var(--size-2-2);
+  min-width: 0;
+}
+
+.agent-bridge-elicitation-summary-label {
+  flex: none;
+  max-width: 45%;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.agent-bridge-elicitation-summary-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-bridge-elicitation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--size-2-2);
+  padding: var(--size-4-2) var(--size-4-3);
+  border-top: 1px solid var(--background-modifier-border);
 }

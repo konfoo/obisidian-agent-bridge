@@ -259,6 +259,23 @@ describe("chat controller over a real stdio connection", () => {
     }
   });
 
+  it("reports the number of queued elicitations", async () => {
+    const { controller } = createHarness();
+    try {
+      await controller.start();
+      void controller.send("form-multi");
+      await waitFor(() => controller.current.elicitationCount, (value) => value === 2);
+      controller.answerElicitation({ action: "accept", content: { env: "one" } });
+      await waitFor(() => controller.current.elicitationCount, (value) => value === 1);
+      controller.answerElicitation({ action: "accept", content: { env: "two" } });
+      const snapshot = await waitFor(() => controller.current, isIdle);
+      expect(snapshot.elicitationCount).toBeUndefined();
+      expect(agentText(snapshot)).toBe("form-multi:done");
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it("answers form elicitations", async () => {
     const { controller } = createHarness();
     try {
