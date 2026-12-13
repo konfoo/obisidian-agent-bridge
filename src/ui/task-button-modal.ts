@@ -1,7 +1,8 @@
 import { App, Modal, Notice, Setting } from "obsidian";
 import { parseButtonBlockConfig, type TaskConfigValue } from "../button-block";
+import { formatButtonBlockError } from "./button-block-text";
 import { buildButtonBlock, createButtonId, draftFromConfig } from "../button-block-builder";
-import { strings } from "./strings";
+import { strings } from "../i18n";
 
 interface TaskButtonModalOptions {
   defaultPrompt?: string;
@@ -32,7 +33,7 @@ export class TaskButtonModal extends Modal {
     new Setting(contentEl)
       .setName(strings.taskButton.textLabel)
       .addText((text) =>
-        text.setPlaceholder("今日の予定ノートを作成").onChange((value) => {
+        text.setPlaceholder(strings.taskButton.textPlaceholder).onChange((value) => {
           this.text = value;
         }),
       );
@@ -42,7 +43,7 @@ export class TaskButtonModal extends Modal {
       .addTextArea((area) => {
         area.setValue(this.prompt);
         area.inputEl.rows = 6;
-        area.setPlaceholder("Google Calendar の今日の予定をまとめて、ノートを作成してください。");
+        area.setPlaceholder(strings.taskButton.promptPlaceholder);
         area.onChange((value) => {
           this.prompt = value;
         });
@@ -51,7 +52,7 @@ export class TaskButtonModal extends Modal {
     new Setting(contentEl)
       .setName(strings.taskButton.titleLabel)
       .addText((text) =>
-        text.setPlaceholder("今日の予定ノート").onChange((value) => {
+        text.setPlaceholder(strings.taskButton.titlePlaceholder).onChange((value) => {
           this.title = value;
         }),
       );
@@ -129,7 +130,7 @@ export class TaskButtonModal extends Modal {
     };
     const validated = parseButtonBlockConfig(candidate);
     if ("error" in validated) {
-      new Notice(`${strings.taskButton.failed} ${validated.error}`);
+      new Notice(`${strings.taskButton.failed} ${formatButtonBlockError(validated.error)}`);
       return;
     }
 

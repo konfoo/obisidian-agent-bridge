@@ -101,3 +101,17 @@ The plugin SHALL rewrite resolvable `[[note]]` links in exported user messages t
 #### Scenario: A link is inside code
 - **WHEN** a `[[...]]` sequence appears inside code
 - **THEN** the export leaves it unchanged
+
+### Requirement: Exported Markdown follows the interface language
+
+Markdown written to the vault SHALL use the same language as the interface for headings and synthetic markers. Message content, tool output, and agent-provided text SHALL remain unchanged.
+
+#### Scenario: A Japanese interface exports a conversation
+
+- **WHEN** the interface is Japanese and a conversation is exported
+- **THEN** the exported headings and attachment markers are Japanese
+
+#### Scenario: An English interface exports a conversation
+
+- **WHEN** the interface is English and a conversation is exported
+- **THEN** the exported headings and attachment markers are English

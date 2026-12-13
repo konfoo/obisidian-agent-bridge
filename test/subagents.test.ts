@@ -31,32 +31,34 @@ async function waitFor<T>(read: () => T, done: (value: T) => boolean, timeoutMs 
 }
 
 describe("subagents", () => {
-  it("lists announced children with their transcript and latest activity", async () => {
+  it("lists a child while the parent runs and removes it when the parent finishes", async () => {
     const controller = harness();
+    const states: ChatSnapshot[] = [];
+    controller.subscribe((state) => states.push(state));
     try {
       await controller.start();
       await controller.send("spawn");
-      const snapshot = await waitFor(() => controller.current, (value) => value.session?.foreground === "idle");
-      const subagents = snapshot.subagents;
-      expect(subagents).toHaveLength(1);
-      expect(subagents[0]).toMatchObject({
+      await waitFor(() => controller.current, (value) => value.session?.foreground === "idle");
+      const withChild = states.find((state) => state.subagents[0]?.foreground === "idle" && state.subagents.length === 1);
+      expect(withChild?.subagents[0]).toMatchObject({
         sessionId: "child-1",
         title: "Researcher (patched)",
         canCancel: true,
         foreground: "idle",
         stopReason: "end_turn",
       });
-      expect(subagents[0]?.currentActivity).toBeUndefined();
-      const kinds = subagents[0]?.session.entities.map((entity) => entity.kind);
+      expect(withChild?.subagents[0]?.currentActivity).toBeUndefined();
+      const kinds = withChild?.subagents[0]?.session.entities.map((entity) => entity.kind);
       expect(kinds).toEqual(["tool_call", "message"]);
-      const tool = subagents[0]?.session.entities.find((entity) => entity.kind === "tool_call");
+      const tool = withChild?.subagents[0]?.session.entities.find((entity) => entity.kind === "tool_call");
       expect(tool).toMatchObject({ title: "Search docs", status: "completed" });
+      expect(controller.current.subagents).toHaveLength(0);
     } finally {
       controller.dispose();
     }
   });
 
-  it("shows a running child and cancels its work", async () => {
+  it("keeps a running child after the parent finishes and removes it when it stops", async () => {
     const controller = harness();
     try {
       await controller.start();
@@ -70,11 +72,8 @@ describe("subagents", () => {
       expect(running.session?.foreground).toBe("idle");
 
       expect(await controller.cancelSubagent("child-1")).toBe(true);
-      const cancelled = await waitFor(
-        () => controller.current,
-        (value) => value.subagents[0]?.foreground === "idle" && value.subagents[0]?.stopReason === "cancelled",
-      );
-      expect(cancelled.subagents[0]?.currentActivity).toBeUndefined();
+      const cleared = await waitFor(() => controller.current, (value) => value.subagents.length === 0);
+      expect(cleared.subagents).toHaveLength(0);
     } finally {
       controller.dispose();
     }

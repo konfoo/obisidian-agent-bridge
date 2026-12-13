@@ -52,10 +52,14 @@ describe("export templates", () => {
 
   it("reports unknown variables and malformed date modifiers", () => {
     const unknown = resolveExportDestination("Agent Bridge", "{{mood}}.md", context);
-    expect(unknown.errors).toContain("ファイル名: 変数「{{mood}}」を解釈できません。");
+    expect(unknown.errors).toContainEqual({
+      field: "filename",
+      code: "unknownVariable",
+      params: { body: "mood" },
+    });
 
     const modifier = resolveExportDestination("Agent Bridge", "{{date+1x}}.md", context);
-    expect(modifier.errors[0]).toContain("日付の修飾子");
+    expect(modifier.errors[0]).toMatchObject({ field: "filename", code: "invalidModifier" });
   });
 
   it("replaces characters Obsidian forbids and keeps nested folders", () => {
@@ -70,9 +74,10 @@ describe("export templates", () => {
 
   it("adds .md when missing and rejects another extension", () => {
     expect(resolveExportDestination("Agent Bridge", "note", context).filename).toBe("note.md");
-    expect(resolveExportDestination("Agent Bridge", "note.txt", context).errors).toContain(
-      "ファイル名は .md で終わる必要があります。",
-    );
+    expect(resolveExportDestination("Agent Bridge", "note.txt", context).errors).toContainEqual({
+      field: "filename",
+      code: "missingMarkdownExtension",
+    });
   });
 
   it("sanitizes the session name for a path segment", () => {
@@ -82,6 +87,6 @@ describe("export templates", () => {
 
   it("detects unclosed braces", () => {
     const result = resolveExportDestination("Agent Bridge", "{{date:YYYY}.md", context);
-    expect(result.errors.some((error) => error.includes("波括弧"))).toBe(true);
+    expect(result.errors.some((error) => error.code === "unclosedBraces")).toBe(true);
   });
 });

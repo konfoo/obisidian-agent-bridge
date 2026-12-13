@@ -1,42 +1,55 @@
 # Agent Bridge
 
-Obsidian の中で ACP (Agent Client Protocol) v2 対応のエージェント（現在は Codex）と会話するためのプラグインです。デスクトップ版 Obsidian 専用です。
+English | [日本語](README.ja.md)
 
-> 開発中の試作版です。名前・配布方法・ライセンスは未決定です。
+A plugin for chatting with ACP (Agent Client Protocol) v2 agents inside Obsidian. Codex is the currently verified agent. Desktop Obsidian only.
 
-## できること
+> A work-in-progress prototype. The name, distribution method, and license are not decided yet.
 
-- 会話のストリーミング表示、ツール実行の状況と出力（ターミナル出力を含む）、差分の表示、停止
-- サブエージェントの進捗表示（状態・実行中のツール・子セッションのやり取り）と、子セッションの停止
-- エージェント側の履歴一覧（`session/list`）と、選んだ会話の復元（`session/resume` と履歴再生）。前回の会話は次回の起動時に自動で開きます
-- 履歴一覧をタイトルと作業ディレクトリで検索できます。タイトルはあいまい検索、`cwd` は部分一致です
-- 履歴の削除（`session/delete`）と分岐（`session/fork`）。会話内の任意のユーザーメッセージの位置、または履歴一覧から会話全体を分岐できます
-- チャットのコピー。ユーザーメッセージのターン単位、アシスタントのメッセージ単位、コードブロック単位でコピーできます
-- 会話を Markdown として Vault の指定フォルダーへ書き出し（コマンドまたはツールバー）。セッションごとに1ノートを更新し、frontmatter にモデル・モード・トークン使用量を記録。ターン終了時の自動書き出しにも対応
-- 入力欄で `[[` を押すと、Vault の Markdown ノートを参照できます。ノート本文は末尾の embedded resource として送信されます
-- エージェントが通知するスラッシュコマンド（`availableCommands`）を入力欄の `/` メニューに表示し、選択して実行できます
-- スキル対応エージェントでは `$` メニューからスキルを選択して送信できます。Codex のように `$name` をコマンドとして通知するエージェントにも対応
-- 会話内のコマンドとスキルは、通常のテキストと区別してバッジ／トークンで表示します
-- エージェントからの承認要求と質問フォームへの回答。質問フォームはチャット内に表示し、長い場合は高さに応じてステップ表示、折りたたみにも対応します
-- 実行中の追加指示（結果を「実行中の処理に追加」「新しい処理として送信」などで区別して表示）と、次の処理までの予約
-- 画像の添付（ファイル選択またはクリップボード貼り付け）。Obsidian の添付ファイル設定に従って保存し、2048px に縮小して送信します
-- エージェントが公開するセッション設定（モード、モデル、推論の強さ、fast mode など）を入力欄の下のセレクターで切り替えられます
-- `agent-bridge` コードブロックで、ノート内にタスク実行ボタンを埋め込めます。コマンドから ID 付きで作成できます
-- 外部プラグイン API からタスクを開始し、状態購読・結果取得・中止ができます。タブを開かない `on-demand`、必要時の `focus()`、確認待ち通知の制御に対応します
-- 設定画面からエージェントの接続テストを実行できます。`initialize` だけを確認するため、トークンを消費しません
-- 接続が切れたときの再接続と会話の復元。送信済みか不明な指示は、再送するか取り消すかを選べます
+## Features
 
-## 開発
+- Streaming conversation, tool status and output (including terminal output), diffs, and stop
+- Subagent progress (state, running tool, child conversation) and child cancellation
+- Agent-side conversation history (`session/list`) and restoration (`session/resume` with replay). The previous conversation opens automatically on the next start
+- Search history by title and working directory. Titles use fuzzy matching; `cwd` uses substring matching
+- Delete (`session/delete`) and fork (`session/fork`) conversations. Fork at any user message or from the history list
+- Copy a user turn, an assistant message, or a code block
+- Export a conversation as Markdown to a vault folder (command or toolbar). One note per session, with model, mode, and token usage in the frontmatter. Optional auto-export after a turn
+- Type `[[` in the composer to reference a vault Markdown note. The note body is sent as an embedded resource
+- Show agent-advertised slash commands (`availableCommands`) in the `/` menu
+- Use skills from the `$` menu when the agent supports them. Agents that advertise `$name` commands, such as Codex, are supported
+- Show commands and skills as badges or tokens, separate from normal text
+- Answer permission requests and question forms. Long forms use height-based steps and can be collapsed
+- Add instructions to an active turn (shown as queued, added to the active turn, or sent as a new turn) or queue them for the next turn
+- Attach images by file picker or clipboard paste. Images follow Obsidian's attachment settings, are resized to 2048 px, and are sent as images
+- Switch agent-advertised session settings (Permissions, model, reasoning, Fast mode, and others) below the composer
+- Embed task buttons in notes with an `agent-bridge` code block. The command creates one with an ID
+- Start tasks from an external plugin API, subscribe to state, read the result, and cancel. Supports headless `on-demand`, `focus()`, and notification control
+- Run a connection test from settings. It only checks `initialize` and does not spend tokens
+- Reconnect after a lost connection and restore the conversation. An instruction with an unknown delivery state can be resent or dismissed
+
+## Language
+
+The UI follows Obsidian's language setting. English is the default, `ja` selects Japanese, and unsupported languages fall back to English.
+
+- A language change takes effect after Obsidian and the plugin reload
+- Agent-provided model names, descriptions, tool titles, and messages are not translated
+- Plugin API errors are English regardless of the UI language
+- Configuration names (`Permissions`, `Build / Plan`, `Fast mode`, and others) stay in English
+- UI strings live in `src/i18n/en.ts` and `src/i18n/ja.ts`. Do not hardcode UI copy
+
+## Development
 
 ```sh
 npm install
-npm run build        # main.js を生成
+npm run build        # writes main.js
 npm test             # Vitest
 npm run typecheck
-npm run install-dev  # 開発用 Vault (~/Documents/obsidian-codex-dev) へコピーして有効化
+npm run check:i18n   # rejects Japanese outside src/i18n/ja.ts
+npm run install-dev  # copies to the dev vault (~/Documents/obsidian-codex-dev)
 ```
 
-`AGENT_BRIDGE_DEV_VAULT` 環境変数で開発用 Vault の場所を変えられます。開発中は Obsidian CLI が使えます。
+Set `AGENT_BRIDGE_DEV_VAULT` to use another dev vault. The Obsidian CLI is available during development.
 
 ```sh
 obsidian plugin:reload id=agent-bridge vault=obsidian-codex-dev
@@ -44,64 +57,64 @@ obsidian command id=agent-bridge:open-chat vault=obsidian-codex-dev
 obsidian dev:errors vault=obsidian-codex-dev
 ```
 
-## セットアップ
+## Setup
 
-Agent Bridge は ACP v2 を stdio で話すエージェントを別プロセスで起動します。現在は Codex（`codex-acp`）を確認済みです。
+Agent Bridge starts an ACP v2 stdio agent in a separate process. Codex (`codex-acp`) is currently verified.
 
-1. Node.js と npm を用意します
-2. `npm install -g @agentclientprotocol/codex-acp` で `codex-acp` をインストールします
-3. 認証します。ChatGPT / SSO を使う場合は、Codex CLI などで事前に `codex login` を実行します
-4. Obsidian の設定を開き、「接続テスト」を実行します
+1. Install Node.js and npm
+2. Install `codex-acp` with `npm install -g @agentclientprotocol/codex-acp`
+3. Sign in. For ChatGPT / SSO, run `codex login` with the Codex CLI beforehand
+4. Open Obsidian settings and run Test connection
 
-`codex-acp` と Codex 本体はプラグインに同梱していません。Node.js の PATH が Obsidian から見えない場合は、Advanced の「実行ファイル」に `codex-acp` のフルパスを指定してください。
+`codex-acp` and Codex itself are not bundled with the plugin. If Obsidian cannot see Node.js on PATH, set the full path to `codex-acp` in Advanced → Executable.
 
-認証について:
+Authentication:
 
-- **ChatGPT / SSO**: プラグインはログイン操作を行いません。Codex CLI などで事前にログインした状態を使用し、接続テストでは `auth/status` の結果だけを表示します
-- **環境変数**: `MODEL_PROVIDER`、`CODEX_CONFIG` など、エージェント固有の設定は Advanced の「環境変数」で指定できます
-- 接続テストは `auth/status` も確認し、ログイン済み・未ログイン・認証不要を表示します
+- **ChatGPT / SSO**: The plugin never handles login. Sign in with the Codex CLI first. The connection test only shows the `auth/status` result
+- **Environment variables**: Agent-specific settings such as `MODEL_PROVIDER` and `CODEX_CONFIG` can be set in Advanced → Environment variables
+- The connection test also checks `auth/status` and shows signed in, not signed in, or authentication not required
 
-## 対応エージェント
+## Supported agents
 
-ACP v2 はドラフト仕様で、対応エージェントはまだ多くありません。2026年12月時点で、このプラグインでは Codex を確認済みです。
+ACP v2 is a draft specification and few agents support it. As of December 2026, this plugin has verified Codex.
 
-| エージェント | コマンド | 状態 |
+| Agent | Command | Status |
 | --- | --- | --- |
-| Codex | `codex-acp` | 確認済み |
-| Claude Code | `claude-agent-acp` | ACP v2 対応。このプラグインでは未検証 |
+| Codex | `codex-acp` | Verified |
+| Claude Code | `claude-agent-acp` | ACP v2 compatible; not verified in this plugin |
 
-Claude Code は動作確認後にプリセットへ追加します。ACP v2 に対応していないエージェントを指定した場合は、接続テストでエラーになります。
+Claude Code will be added as a preset after verification. An agent that does not support ACP v2 fails the connection test.
 
-## 設定
+## Settings
 
-- **接続状態**: 「接続テスト」で `initialize` だけを実行し、エージェント名、バージョン、ACP v2、認証状態を確認します。セッション作成やプロンプト送信は行いません。
-- **Codex のセットアップ**: インストールコマンドとログイン手順を表示します。
-- **Vault を直接読み書きさせる**: 既定はオフ。オフの間、エージェントは Vault の外のフォルダー（既定 `~/Documents/agent-bridge`）で作業し、ノートは参照した分だけ渡ります。
-- **モデルと推論の強さ**: 通常はチャット画面のセレクターで変更します。設定画面では、新しい会話の初期値を固定する方法だけを案内します。
-- **診断ログ**: 接続のやり取りをプラグインのフォルダーに記録します。会話の内容も含まれるため、既定ではオフです。
-- **Advanced**: 実行ファイル、起動引数、環境変数、新しい会話の既定値（`configId=value` を1行に1つ）を指定します。環境変数は設定ファイルに平文で保存されます。
+- **Connection status**: Test connection runs only `initialize` and checks the agent name, version, ACP v2, and authentication state. It does not create a session or send a prompt
+- **Codex setup**: Shows the install command and sign-in steps
+- **Let the agent read and write this vault**: Off by default. While off, the agent works outside the vault (default `~/Documents/agent-bridge`) and only receives referenced notes
+- **Model and reasoning**: Normally changed from the chat selectors. Settings only explains how to fix the initial values for new conversations
+- **Diagnostic log**: Records the connection exchange in the plugin folder. It includes conversation content, so it is off by default
+- **Advanced**: Sets the executable, arguments, environment variables, and new-conversation defaults (one `configId=value` per line). Environment variables are stored in plain text in the settings file
 
-## セッション設定
+## Session settings
 
-ACP v2 の `configOptions` を入力欄の下に表示します。モード、モデル、推論の強さ、fast mode など、エージェントが公開した設定をそのまま切り替えられます。
+ACP v2 `configOptions` are shown below the composer. Permissions, model, reasoning, Fast mode, and other agent-advertised settings can be changed directly.
 
-- `plan` や `build` は ACP の固定値ではありません。Codex の Plan は `collaboration_mode` として返されます。
-- 選択中の値の説明をセレクターの下に表示します。Mode の「Full access」のような影響の大きい設定は、説明を確認してから選択してください。
-- 設定はセッションごとです。UI で変更した値は新しい会話に引き継ぎません。新しい会話の初期値は、Advanced の「新しい会話の既定値」で明示的に指定できます。
-- 実行中の変更は `session/set_config_option` を使います。エージェントが自分で切り替えた場合は `config_option_update` で反映されます。
-- モデルを変えると、利用できる推論レベルなども変わるため、応答の完全な `configOptions` で一覧を置き換えます。
+- `plan` and `build` are not fixed ACP values. Codex returns Plan as `collaboration_mode`
+- The selected value's description is shown below the selector. Check the description before choosing a high-impact setting such as Permissions → Full access
+- Settings are per session. A value changed in the UI is not carried into a new conversation. Set new-conversation defaults explicitly in Advanced if needed
+- Running changes use `session/set_config_option`. Agent-initiated changes arrive as `config_option_update`
+- Changing the model can change the available reasoning levels, so the full `configOptions` response replaces the list
 
-## ノート内のタスクボタン
+## Task buttons in notes
 
-`agent-bridge` のコードブロックで、ノート内にタスク実行ボタンを置けます。コマンド「タスクボタンを作成」を使うと、ID を自動生成して現在のカーソル位置に挿入できます。
+An `agent-bridge` code block places a task button in a note. The Create task button command generates an ID and inserts one at the cursor.
 
 ````md
 ```agent-bridge
 type: button
-text: 今日の予定ノートを作成
+text: Create today's schedule note
 prompt: |
-  Google Calendar の今日の予定と会議 URL をまとめて、
-  Calendar/2026-12-07.md を作成してください。
+  Summarize today's Google Calendar events and meeting URLs,
+  then create Calendar/2026-12-07.md.
 workspace: vault
 config:
   model: gpt-6-luna
@@ -109,34 +122,34 @@ config:
 ```
 ````
 
-ボタンを押すと、右サイドバーに新しい Agent Bridge タブが開き、タスクが開始されます。権限要求や質問はそのタブで応答します。
+Pressing the button opens a new Agent Bridge tab in the right sidebar and starts the task. Permission requests and questions are answered in that tab.
 
-確認待ちになると、タスク名と「タスクを開く」ボタンを含む通知が表示されます。複数タスクが同時に確認待ちになった場合も、通知ごとに対応するタブへ移動できます。
+When a task needs input, a notice shows the task name and an Open task button. If several tasks need input, each notice opens its own tab.
 
-| オプション | 必須 | 内容 |
+| Option | Required | Description |
 | --- | --- | --- |
-| `type` | 必須 | `button` のみ |
-| `id` | 任意 | 状態復元用の ID。コマンドでは自動生成されます |
-| `text` | 必須 | ボタンの表示名 |
-| `prompt` | 必須 | エージェントへの依頼 |
-| `title` | 任意 | タスクタブの表示名 |
-| `workspace` | 任意 | `configured`、`vault`、または `{ cwd: /path }` |
-| `context` | 任意 | `hosting` を指定すると、このノートを参照資料として添付 |
-| `config` | 任意 | `model` や `reasoning_effort` など、タスク単位の configOptions |
+| `type` | Yes | `button` only |
+| `id` | No | ID used for state restoration. The command generates one |
+| `text` | Yes | Button label |
+| `prompt` | Yes | Request to the agent |
+| `title` | No | Task tab title |
+| `workspace` | No | `configured`, `vault`, or `{ cwd: /path }` |
+| `context` | No | `hosting` attaches this note as context |
+| `config` | No | Per-task configOptions such as `model` and `reasoning_effort` |
 
-`context: hosting` は「このノートを要約」「このノートからタスクを抽出」のような用途で使います。プロンプトが自己完結している場合は不要です。
+`context: hosting` is useful for "summarize this note" or "extract tasks from this note". It is unnecessary when the prompt is self-contained.
 
-`config` では `mode` と `collaboration_mode` を指定できません。タスクは設定のデフォルト値に固定されます。指定した場合はボタンを描画せずエラーになります。
+`config` cannot set `mode` or `collaboration_mode`. Tasks use the configured defaults. Setting them renders an inline error instead of a button.
 
-`approval` はノート内ボタンでは指定できません。自動承認は外部プラグイン API 専用です。指定した場合はボタンを描画せずインラインエラーになります。
+`approval` cannot be used in a note button. Automatic approval is only available through the external plugin API. Setting it renders an inline error instead of a button.
 
-ボタンは常にタスクを開始します。不正な YAML、`text` や `prompt` の欠落、未対応の `workspace` などは、ボタンを描画せずインラインエラーになります。
+A button always starts a task. Invalid YAML, missing `text` or `prompt`, an unsupported `workspace`, and similar errors render an inline error instead of a button.
 
-ボタンの実行状態は、プラグインが動いている間だけ復元されます。ノートを再描画しても状態は維持されますが、プラグインの再読み込みや Obsidian の再起動でリセットされます。
+Button state is restored only while the plugin is running. It survives a note re-render, but resets when the plugin or Obsidian reloads.
 
-## 外部プラグインAPI
+## External plugin API
 
-他のプラグインやスクリプトからタスクを開始できます。
+Other plugins and scripts can start tasks.
 
 ```ts
 const host = (this.app as unknown as {
@@ -144,8 +157,8 @@ const host = (this.app as unknown as {
 }).plugins.plugins["agent-bridge"];
 
 const task = await host?.api?.runTask({
-  prompt: "今日の予定ノートを作成してください",
-  title: "予定ノート",
+  prompt: "Create today's schedule note",
+  title: "Schedule note",
   owner: "google-calendar",
   presentation: "on-demand",
   notify: "none",
@@ -155,34 +168,39 @@ const task = await host?.api?.runTask({
 });
 ```
 
-- `plugin.api` と `window.agentBridgeApi` の2経路で公開します
-- `presentation: "tab"`（既定）はタブを開いて開始し、`"on-demand"` はタブなしで開始します
-- `task.focus()` で、タブがなくても同じ会話を開けます。`on-demand` ではタブを閉じても処理が続きます
-- `task.subscribe()` は `status`、`currentTool`、`pending` の変化だけを通知します。本文のストリーミングでは通知しません
-- `task.result` で結果を取得し、`task.cancel()` で中止します
-- `owner` で呼び出し元プラグインごとにタスクを識別し、`listTasks(owner)` と `cancelTasksByOwner(owner)` で管理できます
-- `notify` で確認待ち通知を制御できます（`always` / `when-hidden` / `none`、既定は `when-hidden`）
-- `approval: "auto"` を指定すると、`allow_once` の許可だけを自動選択してタスクを進めます。API 専用で、ノート内ボタンでは指定できません
-- 自動承認でも `allow_always` や mode 変更は選びません。`allow_once` がない場合や、エージェントが質問をした場合は `error` で停止します
-- 個々のタスクの表示・状態 UI は呼び出し側プラグインの責務です。Agent Bridge は実行と API handle を管理します
-- 権限要求・質問は、`focus()` で開いたタスクのチャットで応答します
-- タスクの `mode` / `collaboration_mode` は設定デフォルトに固定されます
+- Exposed through both `plugin.api` and `window.agentBridgeApi`
+- `presentation: "tab"` (default) opens a tab; `"on-demand"` starts without one
+- `task.focus()` opens the same conversation even without a tab. An `on-demand` task keeps running after its tab closes
+- `task.subscribe()` notifies only `status`, `currentTool`, and `pending` changes, not streaming text
+- `prompt` is passed to the agent as-is. API prompts do not resolve `[[...]]`. Include note content in the prompt or let the agent read a vault path. Automatic attachment is only available through `context: hosting` in note buttons; the chat composer resolves `[[...]]`
+- Codex skills are invoked by including `$skill-name` in the prompt. The API has no `skills` field
+- ACP plan updates are not exposed in task state. Use `status` / `currentTool` / `pending` for progress, and manage step-level progress in the caller's task note
+- When `status: "error"`, `failureReason` distinguishes the cause: `needs-input` (a question during auto approval), `permission-unavailable` (no `allow_once`), `agent-error`, `connection-lost`, or `unknown`. `completed` and `cancelled` do not include it
+- Read the result with `task.result` and cancel with `task.cancel()`
+- `owner` identifies tasks per caller plugin; `listTasks(owner)` and `cancelTasksByOwner(owner)` manage them
+- `notify` controls needs-input notices (`always` / `when-hidden` / `none`, default `when-hidden`)
+- `terminalNotify` controls completion and failure notices (`always` / `when-hidden` / `none`, default `none`). Notices are shown only for `completed` / `error`, not `cancelled`, and are separate from needs-input notices
+- `approval: "auto"` selects only `allow_once` permissions. It is API-only and cannot be used in note buttons
+- Automatic approval never selects `allow_always` or changes the mode. A task stops with `error` when `allow_once` is unavailable or the agent asks a question
+- The caller plugin owns the task display and state UI. Agent Bridge manages execution and the API handle
+- Answer permission requests and questions in the chat opened by `focus()`
+- A task's `mode` / `collaboration_mode` are fixed to the configured defaults
 
-詳細は [docs/API.md](docs/API.md) を参照してください。
+See [docs/API.md](docs/API.md) for details.
 
-## 履歴の検索
+## History search
 
-履歴モーダルの検索欄で、取得済みのセッションを絞り込めます。
+The search field in the history modal filters loaded sessions.
 
-- タイトル: 部分一致＋あいまい一致
-- `cwd`: 部分一致
-- 空白区切りの複数語は AND 検索
-- 大文字小文字は区別しません
-- パスの `\` は `/` に、Unicode は NFC に正規化します
+- Title: substring plus fuzzy matching
+- `cwd`: substring matching
+- Space-separated terms use AND
+- Case-insensitive
+- Path `\` is normalized to `/`, and Unicode to NFC
 
-`session/list` はページングされるため、検索は**読み込み済みの履歴**が対象です。未読み込みの履歴がある場合はその旨を表示し、「残りをすべて読み込む」から続きを取得できます。
+`session/list` is paged, so search covers **loaded sessions**. When more sessions exist, the modal says so and Load all fetches them.
 
-会話本文の全文検索は、エクスポートした Markdown を Obsidian の検索で探してください。
+For full-text conversation search, use Obsidian search on exported Markdown.
 
 ```text
 path:"Agent Bridge" "token usage"
@@ -190,74 +208,74 @@ path:"Agent Bridge" tag:#agent-bridge
 path:"Agent Bridge" [model_id:gpt-6-luna]
 ```
 
-## エクスポート
+## Export
 
-会話はセッションごとに1つの Markdown ノートとして書き出します。自動・手動のどちらも、同じセッションでは既存のノートを更新します。
+Each session is exported as one Markdown note. Both automatic and manual export update the existing note for the same session.
 
-本文は会話ログです。frontmatter には日報や振り返りに使える情報を記録します。
+The body is the conversation log. The frontmatter records information useful for daily notes and reviews.
 
-| フィールド | 内容 |
+| Field | Description |
 | --- | --- |
-| `title` | セッションのタイトル |
-| `session` | エージェントのセッション ID |
+| `title` | Session title |
+| `session` | Agent session ID |
 | `type` | `agent-session` |
-| `date` / `started` | 最初に書き出した日付と時刻 |
-| `exported` | 最後に書き出した時刻 |
-| `project` | 作業ディレクトリ名 |
-| `cwd` | 作業ディレクトリの絶対パス |
-| `agent` | エージェント名とバージョン |
-| `model_id` | 最後に使ったモデル ID |
-| `mode` | 承認・サンドボックスのモード ID |
-| `collaboration_mode` | Codex の Default / Plan |
-| `plan_mode` | Plan モードだったか |
-| `status` | `completed`、`cancelled`、`error` など |
-| `turns` | ユーザーメッセージの数 |
-| `tokens_total` など | セッション累積のトークン数 |
-| `cost_amount` / `cost_currency` | エージェントが累積コストを返した場合だけ |
+| `date` / `started` | First export date and time |
+| `exported` | Last export time |
+| `project` | Working directory name |
+| `cwd` | Absolute working directory |
+| `agent` | Agent name and version |
+| `model_id` | Last used model ID |
+| `mode` | Permission and sandbox mode ID |
+| `collaboration_mode` | Codex Default / Plan |
+| `plan_mode` | Whether Plan mode was used |
+| `status` | `completed`, `cancelled`, `error`, and so on |
+| `turns` | Number of user messages |
+| `tokens_total` and others | Accumulated session tokens |
+| `cost_amount` / `cost_currency` | Only when the agent reports a cumulative cost |
 | `tags` | `agent-bridge` |
 
-トークン数は ACP v2 の `state_update.usage` からセッション累積で記録します。キャッシュ読み取り・書き込み、思考トークンは、エージェントが報告した場合だけ出力します。`cost` は任意で、返らない場合はフィールドごと省略します。
+Token counts accumulate from ACP v2 `state_update.usage`. Cache reads and writes and reasoning tokens are written only when the agent reports them. `cost` is optional and omitted when not returned.
 
-モデルを途中で切り替えた場合のモデル別内訳は記録しません。`model_id` は最後の値です。
+Per-model breakdowns after a mid-session model change are not recorded. `model_id` is the last value.
 
-## MCP サーバー
+## MCP servers
 
-MCP サーバーはプラグインでは管理しません。Codex の設定（`~/.codex/config.toml`）に追加してください。認証が必要なサーバーの OAuth も Codex が処理します。
+The plugin does not manage MCP servers. Add them to Codex's configuration (`~/.codex/config.toml`). Codex also handles OAuth for servers that require authentication.
 
-Codex が MCP ツールを実行すると、その呼び出しと結果は ACP のツールイベントとして会話に表示されます。MCP サーバーが提供する UI（MCP Apps）は表示しません。
+MCP tool calls and results appear in the conversation as ACP tool events. MCP Apps UI is not rendered.
 
-## 構成
+## Structure
 
 ```
 src/
-  acp/       エージェントへの ACP v2 接続
-  session/   受信した更新から会話の状態を組み立てる部分
-  api/       外部プラグイン向けの公開 API
-  chat/      会話のコントローラー（送信・追加指示・予約・承認・質問）
-  tasks/     コードブロックなどから開始したタスクの管理
-  ui/        会話画面、設定画面、ダイアログ
-  dev/       開発用の自己テスト
+  acp/       ACP v2 connection to the agent
+  session/   Builds conversation state from received updates
+  api/       Public API for external plugins
+  chat/      Conversation controller (send, steer, queue, approvals, questions)
+  tasks/     Task management for code blocks and the API
+  ui/        Chat view, settings, and dialogs
+  i18n/      English and Japanese catalogs
+  dev/       Development self-test
 ```
 
-## 現在の制約
+## Current limitations
 
-- 自動の再接続はしません（バナーまたはコマンドから手動で再接続します）。
-- 復元に失敗した場合、以前の会話は参照用に残り、新しい会話が始まります。
-- 再送が重複と判定された場合、エージェントは元の指示を再実行しないことがあります（応答が返らない場合は、改めて送信してください）。
-- 履歴はエージェント側に保存されたものを取得します。プラグイン独自の履歴保存はしません。同じ作業ディレクトリの履歴には、Codex CLI やアプリで作った会話も含まれます。
-- 送信の受付表示は、その指示が会話に表示されるかターンが終わるまでです。次のターンには残りません。
-- Markdown の書き出し先は Vault 内のフォルダーです。既定は `Agent Bridge` で、設定から変更できます。フォルダーとファイル名には `{{date}}`、`{{date:YYYY-MM-DD}}`、`{{date+1d:...}}`、`{{date<startOf=week>:...}}`、`{{session}}` を使えます。
-- 同じセッションの再エクスポートは既存ノートを更新します。設定のフォルダーやファイル名を変えても、既存セッションの保存先は変わりません。
-- ノート内のタスクボタンは、コードブロックの `prompt` をそのまま実行します。共有ノートなどでは、内容を確認してから押してください。
-- `tab` のタスク用チャットタブを閉じると、そのタスクはキャンセル扱いになります。API の `on-demand` タスクは、タブを閉じても処理が続き、`cancel()` でのみ中止されます。
-- タスクでは `mode` と `collaboration_mode` を変更できません。設定のデフォルト値が使われます。
-- ノート参照は `[[folder/Note]]` に正規化して書き出します。直接添付した画像は `![[path]]` として書き出します。
-- ノート内の画像は深さ1だけ収集します。画像は合計10枚・base64後16MBまでで、超えた分は省略して通知します。
-- 添付できる画像は PNG / JPEG / GIF / WebP です。GIF は先頭フレームを PNG 化します。
-
-- Obsidian のファイル名に使えない `:` などは、書き出し時に `-` に置き換えます。設定画面のプレビューで実際の保存先とファイル名を確認できます。
-- 削除はエージェントの履歴から消す操作で、元に戻せません。表示中の会話を削除した場合は、新しい会話を開始します。
-- 分岐はエージェントが通知する分岐位置（`cursor_update`）を使います。分岐できるのはユーザーのターンの区切りで、最初のターンの前、実行中のターン、ツール呼び出しの途中などには分岐できません。
-- ACP v1 のみのエージェントには対応していません。
-- Codex の MCP サーバーを使う場合は、codex-acp が Codex 0.174 以降に対応した版（2.13.1 系以降）を使用してください。
-- LM Studio のローカルモデルは、現在の Codex が MCP ツールを渡す形式に対応しておらず、Codex 経由で MCP ツールを呼べません（クラウドモデルでは動作を確認済み）。
+- Automatic reconnect is not enabled by default (reconnect manually from the banner or command).
+- When restoration fails, the previous conversation remains for reference and a new conversation starts.
+- When an agent treats a resend as a duplicate, it may not run the instruction again. Send it again if no response arrives.
+- History comes from the agent. The plugin does not store its own history. History in the same working directory can include conversations created by the Codex CLI or app.
+- A send receipt remains until the instruction appears in the conversation or the turn ends. It does not carry into the next turn.
+- Export destinations are vault folders. The default is `Agent Bridge` and can be changed in settings. Folder and file names support `{{date}}`, `{{date:YYYY-MM-DD}}`, `{{date+1d:...}}`, `{{date<startOf=week>:...}}`, and `{{session}}`.
+- Re-exporting the same session updates the existing note. Changing the folder or filename settings does not move existing sessions.
+- A task button runs the code block `prompt` as-is. Review it before pressing in shared notes.
+- Closing a `tab` task's chat tab cancels the task. An API `on-demand` task keeps running after its tab closes and stops only with `cancel()`.
+- Tasks cannot change `mode` or `collaboration_mode`. The configured defaults are used.
+- Note references are exported as normalized `[[folder/Note]]` links. Directly attached images are exported as `![[path]]`.
+- Images in a note are collected one level deep. The limit is 10 images and 16 MB after base64; extra images are omitted with a notice.
+- Attachable image formats are PNG / JPEG / GIF / WebP. GIFs use the first frame, converted to PNG.
+- Characters Obsidian forbids in filenames, such as `:`, are replaced with `-` during export. The settings preview shows the actual destination and filename.
+- Delete removes a conversation from the agent's history and cannot be undone. Deleting the current conversation starts a new one.
+- Fork uses the agent's advertised fork cursor (`cursor_update`). Forks are available at user-turn boundaries, not before the first turn, during an active turn, or in the middle of a tool call.
+- ACP v1-only agents are not supported.
+- To use Codex MCP servers, use a codex-acp version that supports Codex 0.174 or later (2.13.1 or later).
+- LM Studio local models do not support the MCP tool format the current Codex sends, so MCP tools cannot be called through Codex. Cloud models are verified.

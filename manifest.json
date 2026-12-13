@@ -1,7 +1,7 @@
 {
   "id": "agent-bridge",
   "name": "Agent Bridge",
-  "version": "0.0.1",
+  "version": "1.0.0-beta.2",
   "minAppVersion": "1.15.0",
   "description": "Chat with ACP agents such as Codex inside Obsidian.",
   "author": "konfoo",

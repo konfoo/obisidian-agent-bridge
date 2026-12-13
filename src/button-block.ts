@@ -11,9 +11,28 @@ export interface ButtonBlockConfig {
   config?: Record<string, TaskConfigValue>;
 }
 
+export type ButtonBlockErrorCode =
+  | "invalidYaml"
+  | "type"
+  | "text"
+  | "prompt"
+  | "id"
+  | "approval"
+  | "workspace"
+  | "context"
+  | "configMap"
+  | "configKey"
+  | "configLocked"
+  | "configValue";
+
+export interface ButtonBlockError {
+  code: ButtonBlockErrorCode;
+  params?: Record<string, string>;
+}
+
 export type ButtonBlockParseResult =
   | { config: ButtonBlockConfig }
-  | { error: string };
+  | { error: ButtonBlockError };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -21,25 +40,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Validates the YAML body of an `agent-bridge` button block. */
 export function parseButtonBlockConfig(value: unknown): ButtonBlockParseResult {
-  if (!isRecord(value)) return { error: "YAML の本文は key: value 形式で書いてください。" };
-  if (value.type !== "button") return { error: "type: button を指定してください。" };
+  if (!isRecord(value)) return { error: { code: "invalidYaml" } };
+  if (value.type !== "button") return { error: { code: "type" } };
   if (typeof value.text !== "string" || value.text.trim().length === 0) {
-    return { error: "text にボタンの表示名を指定してください。" };
+    return { error: { code: "text" } };
   }
   if (typeof value.prompt !== "string" || value.prompt.trim().length === 0) {
-    return { error: "prompt に実行する内容を指定してください。" };
+    return { error: { code: "prompt" } };
   }
   if (value.id !== undefined && (typeof value.id !== "string" || value.id.trim().length === 0)) {
-    return { error: "id は空でない文字列で指定してください。" };
+    return { error: { code: "id" } };
   }
   if (value.approval !== undefined) {
-    return { error: "approval はノート内ボタンでは指定できません。" };
+    return { error: { code: "approval" } };
   }
 
   const workspace = parseWorkspace(value.workspace);
   if (workspace.error) return { error: workspace.error };
   if (value.context !== undefined && value.context !== "hosting") {
-    return { error: "context は hosting だけ指定できます。" };
+    return { error: { code: "context" } };
   }
   const config = parseConfig(value.config);
   if (config.error) return { error: config.error };
@@ -62,18 +81,18 @@ export function parseButtonBlockConfig(value: unknown): ButtonBlockParseResult {
 
 function parseConfig(
   value: unknown,
-): { value?: Record<string, TaskConfigValue>; error?: string } {
+): { value?: Record<string, TaskConfigValue>; error?: ButtonBlockError } {
   if (value === undefined) return {};
-  if (!isRecord(value)) return { error: "config は key: value 形式のマップで指定してください。" };
+  if (!isRecord(value)) return { error: { code: "configMap" } };
   const config: Record<string, TaskConfigValue> = {};
   for (const [key, raw] of Object.entries(value)) {
     const configId = key.trim();
-    if (!configId) return { error: "config のキーを空にすることはできません。" };
+    if (!configId) return { error: { code: "configKey" } };
     if (configId === "mode" || configId === "collaboration_mode") {
-      return { error: `${configId} はタスクでは変更できません。` };
+      return { error: { code: "configLocked", params: { key: configId } } };
     }
     if (typeof raw !== "string" && typeof raw !== "boolean") {
-      return { error: `config.${configId} は文字列または true/false で指定してください。` };
+      return { error: { code: "configValue", params: { key: configId } } };
     }
     config[configId] = raw;
   }
@@ -82,11 +101,11 @@ function parseConfig(
 
 function parseWorkspace(
   value: unknown,
-): { value?: ButtonBlockConfig["workspace"]; error?: string } {
+): { value?: ButtonBlockConfig["workspace"]; error?: ButtonBlockError } {
   if (value === undefined) return {};
   if (value === "configured" || value === "vault") return { value };
   if (isRecord(value) && typeof value.cwd === "string" && value.cwd.trim()) {
     return { value: { cwd: value.cwd.trim() } };
   }
-  return { error: "workspace は configured、vault、または { cwd: ... } を指定してください。" };
+  return { error: { code: "workspace" } };
 }

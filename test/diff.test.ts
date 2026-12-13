@@ -13,6 +13,6 @@ describe("diff rendering helpers", () => {
 describe("resource labels", () => {
   it("shows the note name for attachments", () => {
     expect(resourceLabel("obsidian://note/%E3%83%86%E3%82%B9%E3%83%88%E3%83%8E%E3%83%BC%E3%83%88.md")).toBe("テストノート");
-    expect(textOf([{ type: "resource", resource: { uri: "obsidian://note/Note.md" } }])).toBe("[添付: Note]");
+    expect(textOf([{ type: "resource", resource: { uri: "obsidian://note/Note.md" } }])).toBe("[attachment: Note]");
   });
 });

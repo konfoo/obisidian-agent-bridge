@@ -1,3 +1,5 @@
+import { strings } from "../i18n";
+
 export const MAX_IMAGE_EDGE = 2048;
 export const MAX_IMAGES = 10;
 export const MAX_SOURCE_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -79,7 +81,7 @@ async function loadBitmap(blob: Blob): Promise<ImageBitmap> {
 
 function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality?: number): Promise<Blob> {
   return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("画像を変換できませんでした。"))), mimeType, quality);
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error(strings.image.convertFailed))), mimeType, quality);
   });
 }
 
@@ -89,8 +91,8 @@ function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality?: num
  */
 export async function prepareImage(blob: Blob, mimeType: string, maxEdge = MAX_IMAGE_EDGE): Promise<PreparedImage> {
   const actualMime = (mimeType || blob.type || "application/octet-stream").toLowerCase();
-  if (!isSupportedImageMimeType(actualMime)) throw new Error("対応していない画像形式です。");
-  if (blob.size > MAX_SOURCE_IMAGE_BYTES) throw new Error("画像が大きすぎます。");
+  if (!isSupportedImageMimeType(actualMime)) throw new Error(strings.image.unsupportedFormat);
+  if (blob.size > MAX_SOURCE_IMAGE_BYTES) throw new Error(strings.image.tooLarge);
   const bitmap = await loadBitmap(blob);
   try {
     const needsResize = bitmap.width > maxEdge || bitmap.height > maxEdge || actualMime === "image/gif" || blob.size > 8 * 1024 * 1024;
@@ -109,7 +111,7 @@ export async function prepareImage(blob: Blob, mimeType: string, maxEdge = MAX_I
     canvas.width = dimensions.width;
     canvas.height = dimensions.height;
     const context = canvas.getContext("2d");
-    if (!context) throw new Error("画像を変換できませんでした。");
+    if (!context) throw new Error(strings.image.convertFailed);
     context.drawImage(bitmap, 0, 0, dimensions.width, dimensions.height);
     const output = await canvasToBlob(canvas, outputMime, outputMime === "image/png" ? undefined : 0.9);
     const data = await blobToBase64(output);

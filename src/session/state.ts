@@ -366,16 +366,27 @@ export function entityKey(entity: SessionEntity): string {
   return entity.kind === "tool_call" ? `tool_call:${entity.id}` : entity.kind === "message" ? `${entity.type}:${entity.id}` : `unknown:${(entity.raw as { id?: string })?.id ?? ""}:${entity.sessionUpdate}`;
 }
 
-/** Human readable text of content blocks; non-text blocks become short placeholders. */
+/** Human readable text of content blocks; non-text blocks become neutral placeholders. */
 export function textOf(content: ContentBlock[] | undefined): string {
+  return formatText(content, (label) => `[attachment: ${label || "Resource"}]`);
+}
+
+/**
+ * Formats content with a caller-provided attachment marker. Display and export
+ * code pass a localized marker; API and matching code use the neutral `textOf`.
+ */
+export function formatText(
+  content: ContentBlock[] | undefined,
+  attachment: (label: string) => string,
+): string {
   if (!content) return "";
   const parts: string[] = [];
   for (const block of content) {
     if (typeof block.text === "string") parts.push(block.text);
     else if (block.type === "image") parts.push("[image]");
     else if (block.type === "audio") parts.push("[audio]");
-    else if (block.type === "resource_link") parts.push(`[添付: ${resourceLabel(String(block.uri ?? ""))}]`);
-    else if (block.type === "resource") parts.push(`[添付: ${resourceLabel(String((block.resource as { uri?: string })?.uri ?? ""))}]`);
+    else if (block.type === "resource_link") parts.push(attachment(resourceLabel(String(block.uri ?? ""))));
+    else if (block.type === "resource") parts.push(attachment(resourceLabel(String((block.resource as { uri?: string })?.uri ?? ""))));
     else if (block.type === "skill") {
       const name = typeof block.name === "string" ? block.name : "";
       parts.push(name ? (name.startsWith("$") ? name : `$${name}`) : "[skill]");
@@ -386,9 +397,9 @@ export function textOf(content: ContentBlock[] | undefined): string {
   return parts.join("");
 }
 
-/** A short, human-readable name for an attached resource URI. */
+/** A short, language-neutral name for an attached resource URI. */
 export function resourceLabel(uri: string): string {
-  if (!uri) return "リソース";
+  if (!uri) return "";
   try {
     const path = new URL(uri).pathname;
     const name = decodeURIComponent(path.split("/").filter(Boolean).pop() ?? "");

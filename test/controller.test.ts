@@ -98,8 +98,10 @@ describe("chat controller over a real stdio connection", () => {
     }
   });
 
-  it("steers a running turn and reports the adapter outcome", async () => {
+  it("steers a running turn and links the echoed message to its input", async () => {
     const { controller } = createHarness();
+    const snapshots: ChatSnapshot[] = [];
+    controller.subscribe((snapshot) => snapshots.push(snapshot));
     try {
       await controller.start();
       await controller.send("count to ten");
@@ -109,6 +111,11 @@ describe("chat controller over a real stdio connection", () => {
       const snapshot = await waitFor(() => controller.current, isIdle);
       expect(agentText(snapshot)).toContain("steered");
       expect(snapshot.inputs).toEqual([]);
+      expect(snapshots.some((state) => state.inputs.some((input) => input.steerMessageId))).toBe(true);
+      const userMessages = snapshot.session?.entities
+        .filter((entity) => entity.kind === "message" && entity.type === "user_message")
+        .map((entity) => entity.kind === "message" ? textOf(entity.content) : "");
+      expect(userMessages).toContain("stop counting");
     } finally {
       controller.dispose();
     }

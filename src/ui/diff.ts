@@ -1,6 +1,8 @@
 // Rendering for ACP v2 tool-call diff content. The structured `changes` list is
 // authoritative; the optional git patch text is shown when the agent provides it.
 
+import { strings } from "../i18n";
+
 export interface DiffChangeRecord {
   operation?: string;
   path?: string;
@@ -58,7 +60,7 @@ export function renderDiffBlock(container: HTMLElement, block: DiffBlockRecord):
     const name = row.createSpan({ cls: "agent-bridge-diff-path", text: change.oldPath ? `${baseName(change.oldPath)} → ${baseName(change.path)}` : baseName(change.path) });
     name.setAttr("title", change.path ?? "");
   }
-  if (changes.length > 5) heading.createDiv({ cls: "agent-bridge-diff-more", text: `ほか ${changes.length - 5} 件` });
+  if (changes.length > 5) heading.createDiv({ cls: "agent-bridge-diff-more", text: strings.diff.more(changes.length - 5) });
 
   const patch = block.patch?.text;
   if (typeof patch !== "string" || patch.length === 0) return;
@@ -69,6 +71,6 @@ export function renderDiffBlock(container: HTMLElement, block: DiffBlockRecord):
     el.textContent = line.text.length > 0 ? line.text : " ";
   }
   if (lines.length > MAX_LINES) {
-    pre.createDiv({ cls: "agent-bridge-diff-line is-meta", text: `… 残り ${lines.length - MAX_LINES} 行` });
+    pre.createDiv({ cls: "agent-bridge-diff-line is-meta", text: strings.diff.remainingLines(lines.length - MAX_LINES) });
   }
 }

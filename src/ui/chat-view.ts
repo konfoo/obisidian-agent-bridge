@@ -16,6 +16,16 @@ import {
 import { isForegroundActive, type ChatController, type ChatSnapshot, type PendingInput } from "../chat/controller";
 import type { SessionState } from "../session/state";
 import { isTaskLockedConfig } from "../tasks/task";
+import { ConfigPicker, type ConfigPickerSection } from "./config-picker";
+import {
+  collaborationChoices,
+  configCurrentDisplayName,
+  configCurrentName,
+  configDisplayLabel,
+  configSection,
+  groupSessionConfig,
+  isDangerousPermission,
+} from "./session-config";
 import type AgentBridgePlugin from "../main";
 import {
   type ContentBlock,
@@ -24,7 +34,6 @@ import {
   skillEntriesOf,
   skillLabel,
   slashCommandsOf,
-  textOf,
   type SessionConfigOption,
   type SessionEntity,
   type SlashCommand,
@@ -43,10 +52,16 @@ import { isDiffBlock, renderDiffBlock } from "./diff";
 import { turnMarkdown } from "./transcript";
 import { ConfirmModal, SessionHistoryModal } from "./modals";
 import { collectElicitationAnswers } from "./elicitation";
-import { adjustScrollForDockChange, estimateElicitationFieldHeight, packElicitationSteps } from "./elicitation-layout";
+import {
+  adjustScrollForAnchorChange,
+  estimateElicitationFieldHeight,
+  packElicitationSteps,
+  resolveTranscriptScroll,
+} from "./elicitation-layout";
 import type { ElicitationFormRequest, ElicitationProperty, ElicitationResponse } from "../acp/connection";
 import { extractImageTargets, extractWikiLinks, isInsideCode, type ImageTarget } from "../wiki/links";
-import { strings } from "./strings";
+import { strings } from "../i18n";
+import { displayTextOf } from "./message-text";
 
 export const VIEW_TYPE_AGENT_BRIDGE = "agent-bridge-chat";
 
@@ -108,11 +123,11 @@ function inputStateLabel(input: PendingInput): string {
       if (input.via === "steer") {
         switch (input.steerOutcome) {
           case "injected":
-            return "実行中の処理に追加済み";
+            return strings.input.agentReceived;
           case "startedNewTurn":
-            return "新しい処理として送信済み";
+            return strings.input.startedNewTurn;
           case "promptRequired":
-            return "実行中の処理はありません";
+            return strings.input.noRunningTurn;
           case "failed":
             return strings.input.failed;
           default:
@@ -169,9 +184,12 @@ export class AgentBridgeChatView extends ItemView {
   private commandsSignature = "";
   private images: ImageAttachment[] = [];
   private stickToBottom = true;
+  private markdownPending = 0;
+  private markdownAnchor?: { el: HTMLElement; top: number; scrollTop: number };
 
   private rootEl!: HTMLElement;
   private statusEl!: HTMLElement;
+  private statusTextEl!: HTMLElement;
   private bannerEl!: HTMLElement;
   private interactionDockEl!: HTMLElement;
   private elicitationEl!: HTMLElement;
@@ -187,9 +205,8 @@ export class AgentBridgeChatView extends ItemView {
   private attachmentEl!: HTMLElement;
   private skillEl!: HTMLElement;
   private configEl!: HTMLElement;
-  private configDescriptionEl!: HTMLElement;
   private configSignature = "";
-  private configDescriptionId?: string;
+  private readonly configPicker = new ConfigPicker();
   private imageInputEl!: HTMLInputElement;
   private commandMenuEl!: HTMLElement;
   private inputEl!: HTMLTextAreaElement;
@@ -242,6 +259,7 @@ export class AgentBridgeChatView extends ItemView {
   }
 
   override async onClose(): Promise<void> {
+    this.configPicker.close();
     if (this.frame) this.contentEl.win.cancelAnimationFrame(this.frame);
     if (this.timer) this.contentEl.win.clearTimeout(this.timer);
     this.frame = 0;
@@ -350,6 +368,7 @@ export class AgentBridgeChatView extends ItemView {
 
     const toolbar = this.rootEl.createDiv({ cls: "agent-bridge-toolbar" });
     this.statusEl = toolbar.createSpan({ cls: "agent-bridge-status" });
+    this.statusTextEl = this.statusEl.createSpan({ cls: "agent-bridge-status-text" });
     toolbar.createSpan({ cls: "agent-bridge-toolbar-spacer" });
     this.stopButton = toolbar.createEl("button", { cls: "clickable-icon agent-bridge-toolbar-button", attr: { "aria-label": strings.action.stop } });
     setIcon(this.stopButton, "square");
@@ -410,7 +429,6 @@ export class AgentBridgeChatView extends ItemView {
       cls: "agent-bridge-config",
       attr: { role: "group", "aria-label": strings.config.heading },
     });
-    this.configDescriptionEl = composer.createDiv({ cls: "agent-bridge-config-description" });
 
     this.registerDomEvent(this.inputEl, "keydown", (event) => this.onKeydown(event));
     this.registerDomEvent(this.inputEl, "input", () => this.onInput());
@@ -424,6 +442,9 @@ export class AgentBridgeChatView extends ItemView {
     this.registerDomEvent(this.scrollerEl, "scroll", () => {
       this.stickToBottom = this.scrollerEl.scrollHeight - this.scrollerEl.scrollTop - this.scrollerEl.clientHeight < 80;
       this.captureScrollState();
+      if (this.markdownPending > 0) {
+        this.markdownAnchor = this.stickToBottom ? undefined : this.captureVisibleAnchor();
+      }
     });
     this.registerDomEvent(this.sendButton, "click", () => void this.send(false));
     this.registerDomEvent(this.queueButton, "click", () => void this.send(true));
@@ -460,8 +481,7 @@ export class AgentBridgeChatView extends ItemView {
       this.images = [];
       this.skillTrigger = undefined;
       this.configSignature = "";
-      this.configDescriptionId = undefined;
-      this.clearConfigDescription();
+      this.configPicker.close();
       this.hideCommandMenu();
       this.renderSkills();
       this.renderImages();
@@ -486,7 +506,10 @@ export class AgentBridgeChatView extends ItemView {
     this.updateCommandMenu();
     this.renderSkills();
     this.renderImages();
-    if (this.stickToBottom) this.scrollerEl.scrollTop = this.scrollerEl.scrollHeight;
+    if (this.stickToBottom) {
+      this.scrollerEl.scrollTop = this.scrollerEl.scrollHeight;
+      this.captureScrollState();
+    }
     this.syncDockScroll();
   }
 
@@ -529,7 +552,10 @@ export class AgentBridgeChatView extends ItemView {
         ? strings.status.autoApprovalCount(task.state.autoApprovedCount)
         : strings.status.autoApproval);
     }
-    this.statusEl.textContent = parts.join(" · ");
+    const statusText = parts.join(" · ");
+    this.statusTextEl.textContent = statusText;
+    this.statusEl.setAttr("title", statusText);
+    this.statusEl.setAttr("aria-label", statusText);
     this.statusEl.dataset.state = state;
 
     const active = isForegroundActive(snapshot.session);
@@ -620,17 +646,21 @@ export class AgentBridgeChatView extends ItemView {
     this.previousEl.empty();
     for (const session of snapshot.previousSessions) {
       const details = this.previousEl.createEl("details", { cls: "agent-bridge-previous" });
-      details.createEl("summary", { text: `${strings.reconnect.lost}（${session.entities.length} 件）` });
+      details.createEl("summary", { text: strings.reconnect.lostCount(session.entities.length) });
       const body = details.createDiv({ cls: "agent-bridge-previous-body" });
       for (const entity of session.entities) {
         if (entity.kind !== "message" || (entity.type !== "user_message" && entity.type !== "agent_message")) continue;
         const row = body.createDiv({ cls: entity.type === "user_message" ? "agent-bridge-previous-user" : "agent-bridge-previous-agent" });
-        row.textContent = textOf(entity.content);
+        row.textContent = displayTextOf(entity.content);
       }
     }
   }
 
   private renderSubagents(snapshot: ChatSnapshot): void {
+    const present = new Set(snapshot.subagents.map((subagent) => subagent.sessionId));
+    for (const sessionId of this.openSubagents) {
+      if (!present.has(sessionId)) this.openSubagents.delete(sessionId);
+    }
     const signature = snapshot.subagents
       .map((subagent) => `${subagent.sessionId}:${subagent.foreground}:${subagent.stopReason ?? ""}:${subagent.title}:${subagent.canCancel}:${subagent.session.rev}`)
       .join("|");
@@ -669,7 +699,7 @@ export class AgentBridgeChatView extends ItemView {
       for (const entity of subagent.session.entities.slice(-40)) {
         if (entity.kind === "message") {
           if (entity.type === "agent_thought") continue;
-          const text = textOf(entity.content);
+          const text = displayTextOf(entity.content);
           // A message whose content has not arrived yet adds an empty row; skip it.
           if (!text.trim()) continue;
           const row = body.createDiv({ cls: `agent-bridge-subagent-line is-${entity.type}` });
@@ -704,6 +734,12 @@ export class AgentBridgeChatView extends ItemView {
     this.commandsSignature = commandsSignature;
     const settled = !snapshot.session || snapshot.session.foreground === "idle";
     const renderMarkdown = settled && !this.markdownSettled;
+    if (renderMarkdown) {
+      const hasMarkdown = entities.some((entity) =>
+        entity.kind === "message" && (entity.type === "agent_message" || entity.type === "session_message"),
+      );
+      this.markdownAnchor = hasMarkdown && !this.stickToBottom ? this.captureVisibleAnchor() : undefined;
+    }
     let previous: HTMLElement | null = null;
     for (const entity of entities) {
       const key = entityKey(entity);
@@ -745,7 +781,7 @@ export class AgentBridgeChatView extends ItemView {
     if (entity.kind === "unknown") return;
 
     el.addClass(`agent-bridge-entity-${entity.type.replace(/_/g, "-")}`);
-    const text = textOf(entity.content);
+    const text = displayTextOf(entity.content);
     if (entity.type === "agent_thought") {
       const details = el.createEl("details", { cls: "agent-bridge-thought" });
       details.createEl("summary", { text: strings.thought });
@@ -761,7 +797,11 @@ export class AgentBridgeChatView extends ItemView {
       const component = new Component();
       component.load();
       this.entityComponents.set(el, component);
-      void MarkdownRenderer.render(this.app, text, body, "", component).then(() => this.addCodeCopyButtons(body));
+      this.markdownPending += 1;
+      void MarkdownRenderer.render(this.app, text, body, "", component)
+        .then(() => this.addCodeCopyButtons(body))
+        .catch(() => undefined)
+        .finally(() => this.afterMarkdownRender());
     } else {
       body.addClass("agent-bridge-plain");
       body.textContent = text;
@@ -886,7 +926,7 @@ export class AgentBridgeChatView extends ItemView {
         firstBlock = false;
         continue;
       }
-      const fallback = textOf([block]);
+      const fallback = displayTextOf([block]);
       if (fallback) body.createSpan({ cls: "agent-bridge-message-text", text: fallback });
       firstBlock = false;
     }
@@ -917,7 +957,7 @@ export class AgentBridgeChatView extends ItemView {
     });
     const diffs = entity.content.filter(isDiffBlock);
     const terminals = entity.content.filter((block) => block.type === "terminal");
-    const output = textOf(entity.content.filter((block) => !isDiffBlock(block) && block.type !== "terminal"));
+    const output = displayTextOf(entity.content.filter((block) => !isDiffBlock(block) && block.type !== "terminal"));
     if (output) {
       const details = card.createEl("details", { cls: "agent-bridge-tool-output" });
       details.createEl("summary", { text: strings.tool.outputLabel });
@@ -929,7 +969,7 @@ export class AgentBridgeChatView extends ItemView {
       details.open = Boolean(terminal?.output);
       details.createEl("summary", { text: strings.tool.terminalLabel });
       const pre = details.createEl("pre");
-      pre.textContent = terminal?.output || (terminal?.command ?? "") || "(出力なし)";
+      pre.textContent = terminal?.output || (terminal?.command ?? "") || strings.tool.noOutput;
       if (terminal?.exitStatus) {
         pre.textContent += `\n${strings.tool.exitStatus}: ${JSON.stringify(terminal.exitStatus)}`;
       }
@@ -939,6 +979,49 @@ export class AgentBridgeChatView extends ItemView {
     if (previous) previous.replaceWith(card);
     else el.appendChild(card);
 
+  }
+
+  /**
+   * The first entity visible below the top of the transcript. It is the anchor
+   * used to keep the reader's place when a Markdown re-render changes heights.
+   */
+  private captureVisibleAnchor(): { el: HTMLElement; top: number; scrollTop: number } | undefined {
+    if (!this.scrollerEl) return undefined;
+    const viewport = this.scrollerEl.getBoundingClientRect();
+    for (const child of Array.from(this.timelineEl.children) as HTMLElement[]) {
+      const rect = child.getBoundingClientRect();
+      if (rect.bottom <= viewport.top) continue;
+      if (rect.top >= viewport.bottom) break;
+      return { el: child, top: rect.top - viewport.top, scrollTop: this.scrollerEl.scrollTop };
+    }
+    return undefined;
+  }
+
+  private afterMarkdownRender(): void {
+    this.markdownPending = Math.max(0, this.markdownPending - 1);
+    if (this.markdownPending > 0) return;
+    const anchor = this.markdownAnchor;
+    this.markdownAnchor = undefined;
+    if (!this.scrollerEl) return;
+    if (this.stickToBottom) {
+      this.scrollerEl.scrollTop = this.scrollerEl.scrollHeight;
+      this.captureScrollState();
+      return;
+    }
+    if (!anchor || !anchor.el.isConnected) {
+      this.captureScrollState();
+      return;
+    }
+    const viewport = this.scrollerEl.getBoundingClientRect();
+    const nextTop = anchor.el.getBoundingClientRect().top - viewport.top;
+    const maxScrollTop = Math.max(0, this.scrollerEl.scrollHeight - this.scrollerEl.clientHeight);
+    this.scrollerEl.scrollTop = adjustScrollForAnchorChange({
+      scrollTop: anchor.scrollTop,
+      previousAnchorTop: anchor.top,
+      nextAnchorTop: nextTop,
+      maxScrollTop,
+    });
+    this.captureScrollState();
   }
 
   private captureScrollState(): void {
@@ -952,7 +1035,8 @@ export class AgentBridgeChatView extends ItemView {
     if (!this.scrollerEl || !this.interactionDockEl) return;
     const nextHeight = this.interactionDockEl.offsetHeight;
     if (nextHeight === this.dockHeight) return;
-    const nextTop = adjustScrollForDockChange({
+    const nextTop = resolveTranscriptScroll({
+      followBottom: this.stickToBottom,
       scrollTop: this.lastScrollTop,
       previousScrollHeight: this.lastScrollHeight,
       previousClientHeight: this.lastClientHeight,
@@ -1056,12 +1140,12 @@ export class AgentBridgeChatView extends ItemView {
     const meta: string[] = [];
     if (this.elicitationCount > 1) meta.push(`1 / ${this.elicitationCount}`);
     if (this.elicitationSteps.length > 1) {
-      meta.push(this.elicitationReview ? "確認" : `${this.elicitationStep + 1} / ${this.elicitationSteps.length}`);
+      meta.push(this.elicitationReview ? strings.elicitation.review : strings.elicitation.step(this.elicitationStep + 1, this.elicitationSteps.length));
     }
     if (meta.length > 0) header.createSpan({ cls: "agent-bridge-elicitation-progress", text: meta.join(" · ") });
     const toggle = header.createEl("button", {
       cls: "agent-bridge-elicitation-toggle",
-      text: this.elicitationCollapsed ? "開く" : "折りたたむ",
+      text: this.elicitationCollapsed ? strings.elicitation.open : strings.elicitation.collapse,
     });
     toggle.addEventListener("click", () => {
       this.elicitationCollapsed = !this.elicitationCollapsed;
@@ -1075,7 +1159,7 @@ export class AgentBridgeChatView extends ItemView {
       if (current) {
         card.createDiv({
           cls: "agent-bridge-elicitation-collapsed",
-          text: `${this.fieldLabel(current)} · 回答済み ${this.answeredCount()}件`,
+          text: `${this.fieldLabel(current)} · ${strings.elicitation.answered(this.answeredCount())}`,
         });
       }
       return;
@@ -1105,17 +1189,17 @@ export class AgentBridgeChatView extends ItemView {
 
     const footer = card.createDiv({ cls: "agent-bridge-elicitation-actions" });
     if (this.elicitationReview) {
-      this.addElicitationButton(footer, "戻る", () => {
+      this.addElicitationButton(footer, strings.elicitation.back, () => {
         this.elicitationReview = false;
         this.elicitationError = undefined;
         this.elicitationDirty = true;
         this.drawElicitation();
         this.syncDockScroll();
       });
-      this.addElicitationButton(footer, "回答する", () => this.submitElicitation(), true);
+      this.addElicitationButton(footer, strings.elicitation.submit, () => this.submitElicitation(), true);
     } else if (this.elicitationSteps.length > 1) {
       if (this.elicitationStep > 0) {
-        this.addElicitationButton(footer, "戻る", () => {
+        this.addElicitationButton(footer, strings.elicitation.back, () => {
           this.elicitationStep -= 1;
           this.elicitationError = undefined;
           this.elicitationDirty = true;
@@ -1125,15 +1209,15 @@ export class AgentBridgeChatView extends ItemView {
       }
       this.addElicitationButton(
         footer,
-        this.elicitationStep >= this.elicitationSteps.length - 1 ? "確認" : "次へ",
+        this.elicitationStep >= this.elicitationSteps.length - 1 ? strings.elicitation.review : strings.elicitation.next,
         () => this.nextElicitationStep(),
         true,
       );
     } else {
-      this.addElicitationButton(footer, "回答する", () => this.submitElicitation(), true);
+      this.addElicitationButton(footer, strings.elicitation.submit, () => this.submitElicitation(), true);
     }
-    this.addElicitationButton(footer, "回答しない", () => this.finishElicitation({ action: "decline" }));
-    this.addElicitationButton(footer, "キャンセル", () => this.finishElicitation({ action: "cancel" }));
+    this.addElicitationButton(footer, strings.elicitation.decline, () => this.finishElicitation({ action: "decline" }));
+    this.addElicitationButton(footer, strings.elicitation.cancel, () => this.finishElicitation({ action: "cancel" }));
     this.elicitationDirty = false;
   }
 
@@ -1223,9 +1307,9 @@ export class AgentBridgeChatView extends ItemView {
 
   private fieldValueLabel(name: string): string {
     const value = this.elicitationValues.get(name);
-    if (Array.isArray(value)) return value.length ? value.join(", ") : "（未入力）";
-    if (typeof value === "boolean") return value ? "はい" : "いいえ";
-    return value === undefined || value === "" ? "（未入力）" : String(value);
+    if (Array.isArray(value)) return value.length ? value.join(", ") : strings.elicitation.unanswered;
+    if (typeof value === "boolean") return value ? strings.elicitation.yes : strings.elicitation.no;
+    return value === undefined || value === "" ? strings.elicitation.unanswered : String(value);
   }
 
   private choiceValues(property: ElicitationProperty): { value: unknown; label: string }[] | null {
@@ -1327,18 +1411,27 @@ export class AgentBridgeChatView extends ItemView {
 
   private renderInputs(snapshot: ChatSnapshot): void {
     const active = isForegroundActive(snapshot.session);
-    const visible = snapshot.inputs.filter((input) => input.state !== "accepted" || active);
+    const visible = snapshot.inputs.filter((input) => {
+      if (input.via === "steer" && input.steerMessageId) return false;
+      return input.state !== "accepted" || active;
+    });
     const signature = visible.map((input) => `${input.localId}:${input.state}:${input.via}:${input.steerOutcome ?? ""}:${input.error ?? ""}`).join("|");
     if (signature === this.inputsSignature) return;
     this.inputsSignature = signature;
     this.inputsEl.empty();
+    if (visible.length > 0) {
+      this.inputsEl.createDiv({
+        cls: "agent-bridge-inputs-heading",
+        text: strings.input.unreflected(visible.length),
+      });
+    }
     for (const input of visible) {
       const chip = this.inputsEl.createDiv({ cls: "agent-bridge-chip", attr: { "data-state": input.state } });
       chip.createSpan({ cls: "agent-bridge-chip-label", text: input.label });
       chip.createSpan({ cls: "agent-bridge-chip-state", text: inputStateLabel(input) });
       if (input.error) setTooltip(chip, input.error);
       else if (input.state === "accepted" && input.via !== "steer" && active) {
-        setTooltip(chip, "受付済みです。実行中の処理に反映されたかは、以降の出力でご確認ください。");
+        setTooltip(chip, strings.input.receivedTooltip);
       }
       if (input.state === "queued") {
         const remove = chip.createEl("button", { cls: "agent-bridge-chip-remove", attr: { "aria-label": strings.input.removeQueued } });
@@ -1383,14 +1476,14 @@ export class AgentBridgeChatView extends ItemView {
     this.configSignature = signature;
     this.configEl.empty();
     this.configEl.toggleClass("is-visible", options.length > 0);
-    if (options.length === 0) {
-      this.configDescriptionId = undefined;
-      this.clearConfigDescription();
-      return;
-    }
+    if (options.length === 0) return;
 
     const disabled = snapshot.phase !== "ready" || snapshot.replaying || snapshot.configPending !== undefined;
-    for (const option of options) {
+    const groups = groupSessionConfig(options);
+    this.renderModelReasoningControls(groups, disabled, snapshot.configPending);
+    this.renderPermissionControl(groups.permission, disabled, snapshot.configPending);
+    this.renderCollaborationControl(groups.collaboration, disabled, snapshot.configPending);
+    for (const option of groups.others) {
       const pending = snapshot.configPending === option.configId;
       const locked = Boolean(this.taskId) && isTaskLockedConfig(option);
       if (option.type === "boolean") {
@@ -1404,9 +1497,7 @@ export class AgentBridgeChatView extends ItemView {
         input.checked = option.currentValue === true;
         input.disabled = disabled || locked;
         item.createSpan({ cls: "agent-bridge-config-label", text: option.name });
-        input.addEventListener("focus", () => this.showConfigDescription(option));
         input.addEventListener("change", () => {
-          this.showConfigDescription(option);
           void this.changeConfigOption(option, input.checked);
         });
         continue;
@@ -1451,21 +1542,195 @@ export class AgentBridgeChatView extends ItemView {
       if (!found && typeof option.currentValue === "string") {
         select.createEl("option", { value: option.currentValue, text: option.currentValue }).selected = true;
       }
-      select.addEventListener("focus", () => this.showConfigDescription(option, select.value));
       select.addEventListener("change", () => {
-        this.showConfigDescription(option, select.value);
         void this.changeConfigOption(option, select.value);
       });
     }
+  }
 
-    const described = this.configDescriptionId
-      ? options.find((option) => option.configId === this.configDescriptionId)
-      : options.find((option) => option.category === "mode");
-    if (described) this.showConfigDescription(described);
-    else {
-      this.configDescriptionId = undefined;
-      this.clearConfigDescription();
+  private renderModelReasoningControls(
+    groups: ReturnType<typeof groupSessionConfig>,
+    disabled: boolean,
+    pendingId?: string,
+  ): void {
+    if (groups.model) this.renderConfigControl(groups.model, disabled, pendingId, true);
+    if (groups.reasoning) this.renderConfigControl(groups.reasoning, disabled, pendingId, false);
+  }
+
+  private renderPermissionControl(
+    option: SessionConfigOption | undefined,
+    disabled: boolean,
+    pendingId?: string,
+  ): void {
+    if (!option) return;
+    if (this.taskId && isTaskLockedConfig(option)) {
+      this.renderLockedControl(option);
+      return;
     }
+    const item = this.configEl.createDiv({ cls: "agent-bridge-config-item agent-bridge-config-permission" });
+    item.toggleClass("is-pending", option.configId === pendingId);
+    const label = configCurrentName(option);
+    const selected = this.findConfigChoice(option, String(option.currentValue));
+    const description = [option.description, selected?.description].filter(Boolean).join("\n\n");
+    if (description) setTooltip(item, description);
+    const button = item.createEl("button", {
+      cls: "agent-bridge-config-permission-button",
+      attr: {
+        type: "button",
+        title: `${strings.config.permissions}: ${label}`,
+        "aria-label": `${strings.config.permissions}: ${label}`,
+      },
+    });
+    button.disabled = disabled;
+    const icon = button.createSpan({ cls: "agent-bridge-config-shield" });
+    setIcon(icon, "shield");
+    button.createSpan({ cls: "agent-bridge-config-trigger-value", text: label });
+    button.createSpan({ cls: "agent-bridge-config-trigger-caret", text: "▾" });
+    button.addEventListener("click", () => this.openPermissionPicker(option, button));
+  }
+
+  private openPermissionPicker(option: SessionConfigOption, anchor: HTMLElement): void {
+    const section = configSection(option);
+    this.configPicker.open(anchor, [{
+      id: option.configId,
+      title: strings.config.permissions,
+      items: section.items.map((item) => ({
+        ...item,
+        danger: isDangerousPermission(item.value, item.label),
+      })),
+    }], (_section, item) => {
+      void this.changeConfigOption(option, item.value);
+    });
+  }
+
+  private renderCollaborationControl(
+    option: SessionConfigOption | undefined,
+    disabled: boolean,
+    pendingId?: string,
+  ): void {
+    if (!option) return;
+    if (this.taskId && isTaskLockedConfig(option)) {
+      this.renderLockedControl(option);
+      return;
+    }
+    const choices = collaborationChoices(option);
+    const item = this.configEl.createDiv({ cls: "agent-bridge-config-item agent-bridge-config-collaboration" });
+    item.toggleClass("is-pending", option.configId === pendingId);
+    if (choices.length > 0 && choices.length <= 3) {
+      const group = item.createDiv({
+        cls: "agent-bridge-config-segments",
+        attr: { role: "group", "aria-label": strings.config.buildPlan },
+      });
+      for (const choice of choices) {
+        const button = group.createEl("button", {
+          cls: "agent-bridge-config-segment",
+          text: choice.label,
+          attr: { type: "button", "aria-pressed": String(choice.selected) },
+        });
+        button.toggleClass("is-selected", choice.selected);
+        button.disabled = disabled;
+        button.addEventListener("click", () => {
+          void this.changeConfigOption(option, choice.value);
+        });
+      }
+      return;
+    }
+    const label = configCurrentName(option);
+    const button = item.createEl("button", {
+      cls: "agent-bridge-config-trigger-button",
+      attr: { type: "button", title: label, "aria-label": `${option.name}: ${label}` },
+    });
+    button.disabled = disabled;
+    button.createSpan({ cls: "agent-bridge-config-trigger-value", text: label });
+    button.createSpan({ cls: "agent-bridge-config-trigger-caret", text: "▾" });
+    button.addEventListener("click", () => this.openCollaborationPicker(option, button, choices));
+  }
+
+  private openCollaborationPicker(
+    option: SessionConfigOption,
+    anchor: HTMLElement,
+    choices: ReturnType<typeof collaborationChoices>,
+  ): void {
+    this.configPicker.open(anchor, [{
+      id: option.configId,
+      title: strings.config.buildPlan,
+      items: choices.map((choice) => ({
+        value: choice.value,
+        label: choice.label,
+        selected: choice.selected,
+        ...(choice.description ? { description: choice.description } : {}),
+        ...(choice.group ? { group: choice.group } : {}),
+      })),
+    }], (_section, item) => {
+      void this.changeConfigOption(option, item.value);
+    });
+  }
+
+  private renderLockedControl(option: SessionConfigOption): void {
+    const item = this.configEl.createDiv({ cls: "agent-bridge-config-item is-locked" });
+    setTooltip(item, [strings.buttonBlock.taskLockedConfig, option.description].filter(Boolean).join("\n\n"));
+    const lock = item.createSpan({ cls: "agent-bridge-config-lock" });
+    setIcon(lock, "lock");
+    item.createSpan({
+      cls: "agent-bridge-config-label",
+      text: configDisplayLabel(option, {
+        permission: strings.config.permissions,
+        collaboration: strings.config.buildPlan,
+      }),
+    });
+    item.createSpan({ cls: "agent-bridge-config-trigger-value", text: configCurrentDisplayName(option) });
+  }
+
+  private renderConfigControl(
+    option: SessionConfigOption,
+    disabled: boolean,
+    pendingId: string | undefined,
+    searchable: boolean,
+  ): void {
+    const pending = option.configId === pendingId;
+    const item = this.configEl.createDiv({
+      cls: `agent-bridge-config-item agent-bridge-config-picker-trigger ${searchable ? "is-model" : "is-reasoning"}`,
+    });
+    item.toggleClass("is-pending", pending);
+    const selected = this.findConfigChoice(option, String(option.currentValue));
+    const description = [option.description, selected?.description].filter(Boolean).join("\n\n");
+    if (description) setTooltip(item, description);
+    const label = configCurrentName(option);
+    const button = item.createEl("button", {
+      cls: "agent-bridge-config-trigger-button",
+      attr: { type: "button", title: label, "aria-label": `${option.name}: ${label}` },
+    });
+    button.disabled = disabled;
+    button.createSpan({ cls: "agent-bridge-config-trigger-value", text: label });
+    button.createSpan({ cls: "agent-bridge-config-trigger-caret", text: "▾" });
+    button.addEventListener("click", () => this.openOptionPicker(option, button, searchable));
+  }
+
+  private openOptionPicker(
+    option: SessionConfigOption,
+    anchor: HTMLElement,
+    searchable: boolean,
+  ): void {
+    const section = configSection(option);
+    const pickerSection: ConfigPickerSection = {
+      id: option.configId,
+      title: section.title,
+      items: section.items,
+      ...(searchable
+        ? {
+          searchable: true,
+          searchPlaceholder: strings.config.searchModels,
+          emptyText: strings.config.noMatches,
+        }
+        : {}),
+    };
+    this.configPicker.open(anchor, [pickerSection], (_section, item) => {
+      if (searchable) {
+        void this.changeModelAndMaybeReason(option, item.value);
+      } else {
+        void this.changeConfigOption(option, item.value);
+      }
+    });
   }
 
   private findConfigChoice(option: SessionConfigOption, value: string) {
@@ -1480,27 +1745,43 @@ export class AgentBridgeChatView extends ItemView {
     return undefined;
   }
 
-  private showConfigDescription(option: SessionConfigOption, value: string | boolean = option.currentValue): void {
-    this.configDescriptionId = option.configId;
-    const selected = option.type === "select" ? this.findConfigChoice(option, String(value)) : undefined;
-    const text = selected?.description ?? option.description ?? "";
-    this.configDescriptionEl.textContent = text ? `${option.name}: ${text}` : "";
-    this.configDescriptionEl.toggleClass("is-visible", Boolean(text));
-  }
-
-  private clearConfigDescription(): void {
-    this.configDescriptionEl.empty();
-    this.configDescriptionEl.toggleClass("is-visible", false);
-  }
-
-  private async changeConfigOption(option: SessionConfigOption, value: string | boolean): Promise<void> {
+  private async changeConfigOption(option: SessionConfigOption, value: string | boolean): Promise<boolean> {
     const controller = this.controller;
-    if (!controller) return;
+    if (!controller) return false;
     const result = await controller.setConfigOption(option.configId, value);
-    if (result.ok) return;
+    if (result.ok) return true;
     new Notice(`${strings.config.failed}${result.error ? `: ${result.error}` : ""}`);
     this.configSignature = "";
     this.scheduleRender(controller.current);
+    return false;
+  }
+
+  private async changeModelAndMaybeReason(option: SessionConfigOption, value: string): Promise<void> {
+    if (!await this.changeConfigOption(option, value)) return;
+    const controller = this.controller;
+    if (!controller) return;
+    const reasoning = groupSessionConfig(controller.current.session?.configOptions ?? []).reasoning;
+    if (!reasoning) return;
+    const items = configSection(reasoning).items;
+    if (items.length === 0) return;
+    if (items.length === 1) {
+      const only = items[0];
+      if (only && only.value !== String(reasoning.currentValue)) {
+        await this.changeConfigOption(reasoning, only.value);
+      }
+      return;
+    }
+    const anchor = this.configEl.querySelector<HTMLElement>(
+      ".agent-bridge-config-picker-trigger.is-model .agent-bridge-config-trigger-button",
+    );
+    if (!anchor) return;
+    this.configPicker.open(anchor, [{
+      id: reasoning.configId,
+      title: reasoning.name,
+      items,
+    }], (_section, item) => {
+      void this.changeConfigOption(reasoning, item.value);
+    });
   }
 
   private renderSkills(): void {
@@ -1847,7 +2128,7 @@ export class AgentBridgeChatView extends ItemView {
     const unique = [...new Set(warnings)];
     if (unique.length === 0) return;
     const shown = unique.slice(0, 3).join("\n");
-    new Notice(unique.length > 3 ? `${shown}\nほか ${unique.length - 3} 件` : shown);
+    new Notice(unique.length > 3 ? strings.notice.tooManyFiles(shown, unique.length - 3) : shown);
   }
 
   private onInput(): void {

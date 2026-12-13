@@ -37,9 +37,9 @@ describe("transcript markdown", () => {
 
     expect(turnRange(state.entities, "u2")).toEqual({ start: 3, end: 5 });
     const markdown = turnMarkdown(state, "u1");
-    expect(markdown).toContain("## ユーザー\n\nfirst");
-    expect(markdown).toContain("## アシスタント\n\nanswer one");
-    expect(markdown).toContain("### ツール: Read file\n\ncontents");
+    expect(markdown).toContain("## User\n\nfirst");
+    expect(markdown).toContain("## Assistant\n\nanswer one");
+    expect(markdown).toContain("### Tool: Read file\n\ncontents");
     expect(markdown).not.toContain("second");
     expect(markdown).not.toContain("answer two");
   });
@@ -64,10 +64,10 @@ describe("transcript markdown", () => {
     expect(markdown).toContain('agent: "codex-acp 2.13.0"');
     expect(markdown).toContain('exported: "2026-12-06T03:04:05.000Z"');
     expect(markdown).toContain("# Test chat");
-    expect(markdown).toContain("## ユーザー\n\nfirst");
-    expect(markdown).toContain("## アシスタント\n\n```js\n1 + 1\n```");
-    expect(markdown).toContain("## ユーザー\n\nsecond");
-    expect(markdown.trimEnd().endsWith("## アシスタント\n\ndone")).toBe(true);
+    expect(markdown).toContain("## User\n\nfirst");
+    expect(markdown).toContain("## Assistant\n\n```js\n1 + 1\n```");
+    expect(markdown).toContain("## User\n\nsecond");
+    expect(markdown.trimEnd().endsWith("## Assistant\n\ndone")).toBe(true);
   });
 
 
@@ -153,7 +153,7 @@ describe("transcript markdown", () => {
       rev: 1,
     };
     const state = stateWith([skillUser, agent("a1", "done")]);
-    expect(turnMarkdown(state, "u1")).toContain("## ユーザー\n\n$hf-cli");
+    expect(turnMarkdown(state, "u1")).toContain("## User\n\n$hf-cli");
     expect(turnMarkdown(state, "u1")).toContain("list models");
   });
 

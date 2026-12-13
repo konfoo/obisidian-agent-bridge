@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { AgentConnection, type AgentHandlers } from "../src/acp/connection";
 import { ChatController } from "../src/chat/controller";
-import { AgentTask, TASK_LOCKED_CONFIG, type TaskApproval } from "../src/tasks/task";
+import { AgentTask, autoApprovalFailureReason, TASK_LOCKED_CONFIG, type TaskApproval } from "../src/tasks/task";
 
 const FAKE_AGENT = join(fileURLToPath(new URL(".", import.meta.url)), "fixtures", "fake-agent.mjs");
 
@@ -15,8 +15,8 @@ function createTask(prompt: string, approval: TaskApproval) {
     autoApprovePermissions: approval === "auto",
     stopOnElicitation: approval === "auto",
     onPermissionAutoApproved: (request, option) => task?.recordAutoApproved(request, option),
-    onAutoApprovalBlocked: (_reason, detail) => {
-      void task?.failAndStop(detail);
+    onAutoApprovalBlocked: (reason, detail) => {
+      void task?.failAndStop(detail, autoApprovalFailureReason(reason));
     },
     createAgent: (handlers: AgentHandlers) =>
       new AgentConnection(
@@ -52,6 +52,8 @@ describe("task auto approval", () => {
       await task.start();
       const result = await task.result;
       expect(result.status).toBe("error");
+      expect(result.failureReason).toBe("permission-unavailable");
+      expect(task.state.failureReason).toBe("permission-unavailable");
       expect(result.error).toContain("allow_once");
       expect(task.state.status).toBe("error");
     } finally {
@@ -65,6 +67,8 @@ describe("task auto approval", () => {
       await task.start();
       const result = await task.result;
       expect(result.status).toBe("error");
+      expect(result.failureReason).toBe("permission-unavailable");
+      expect(task.state.failureReason).toBe("permission-unavailable");
       expect(result.error).toContain("allow_once");
       expect(result.autoApproved).toBeUndefined();
     } finally {
@@ -78,7 +82,9 @@ describe("task auto approval", () => {
       await task.start();
       const result = await task.result;
       expect(result.status).toBe("error");
-      expect(result.error).toContain("質問");
+      expect(result.failureReason).toBe("needs-input");
+      expect(task.state.failureReason).toBe("needs-input");
+      expect(result.error).toContain("asked a question");
       expect(task.state.pending).toBeUndefined();
     } finally {
       chat.dispose();

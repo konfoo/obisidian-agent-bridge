@@ -16,11 +16,33 @@ export interface ExportTemplateContext {
   moment: MomentFactory;
 }
 
+export type ExportTemplateField = "folder" | "filename";
+
+export type ExportTemplateErrorCode =
+  | "unclosedBraces"
+  | "invalidUnit"
+  | "invalidBoundary"
+  | "invalidModifier"
+  | "unknownVariable"
+  | "emptyFilename"
+  | "missingMarkdownExtension";
+
+export interface ExportTemplateError {
+  field: ExportTemplateField;
+  code: ExportTemplateErrorCode;
+  params?: Record<string, string>;
+}
+
 export interface ExportDestination {
   folder: string;
   filename: string;
   path: string;
-  errors: string[];
+  errors: ExportTemplateError[];
+}
+
+interface TemplateIssue {
+  code: ExportTemplateErrorCode;
+  params?: Record<string, string>;
 }
 
 const SHIFT_UNITS: Record<string, string> = {
@@ -44,7 +66,10 @@ export function sanitizeSessionName(value: string): string {
   return cleaned || "Session";
 }
 
-function variableMatches(template: string): { matches: { raw: string; body: string; start: number; end: number }[]; errors: string[] } {
+function variableMatches(template: string): {
+  matches: { raw: string; body: string; start: number; end: number }[];
+  issues: TemplateIssue[];
+} {
   const matches: { raw: string; body: string; start: number; end: number }[] = [];
   let masked = "";
   let last = 0;
@@ -57,12 +82,16 @@ function variableMatches(template: string): { matches: { raw: string; body: stri
     last = end;
   }
   masked += template.slice(last);
-  const errors: string[] = [];
-  if (masked.includes("{{") || masked.includes("}}")) errors.push("変数の波括弧が閉じていません。");
-  return { matches, errors };
+  const issues: TemplateIssue[] = [];
+  if (masked.includes("{{") || masked.includes("}}")) issues.push({ code: "unclosedBraces" });
+  return { matches, issues };
 }
 
-function dateValue(expression: string, kind: "date" | "time", context: ExportTemplateContext): { value?: string; error?: string } {
+function dateValue(
+  expression: string,
+  kind: "date" | "time",
+  context: ExportTemplateContext,
+): { value?: string; issue?: TemplateIssue } {
   let rest = expression.slice(kind === "date" ? "date".length : "time".length);
   const colon = rest.indexOf(":");
   const modifiers = colon >= 0 ? rest.slice(0, colon) : rest;
@@ -75,7 +104,9 @@ function dateValue(expression: string, kind: "date" | "time", context: ExportTem
     const shift = /^([+-])(\d+)([yqmwdh])/.exec(remaining);
     if (shift) {
       const unit = SHIFT_UNITS[shift[3] ?? ""];
-      if (!unit) return { error: `日付の単位「${shift[3] ?? ""}」を解釈できません。` };
+      if (!unit) {
+        return { issue: { code: "invalidUnit", params: { unit: shift[3] ?? "" } } };
+      }
       shifts.push({ amount: (shift[1] === "-" ? -1 : 1) * Number(shift[2]), unit });
       remaining = remaining.slice(shift[0].length);
       continue;
@@ -83,13 +114,13 @@ function dateValue(expression: string, kind: "date" | "time", context: ExportTem
     const boundary = /^<(startOf|endOf)=([a-zA-Z]+)>/.exec(remaining);
     if (boundary) {
       if (!BOUNDARY_UNITS.has(boundary[2] ?? "")) {
-        return { error: `日付の境界「${boundary[2] ?? ""}」を解釈できません。` };
+        return { issue: { code: "invalidBoundary", params: { boundary: boundary[2] ?? "" } } };
       }
       boundaries.push({ kind: boundary[1] as "startOf" | "endOf", unit: boundary[2] ?? "" });
       remaining = remaining.slice(boundary[0].length);
       continue;
     }
-    return { error: `日付の修飾子「${remaining}」を解釈できません。` };
+    return { issue: { code: "invalidModifier", params: { modifier: remaining } } };
   }
 
   let value = context.moment(context.date);
@@ -101,8 +132,11 @@ function dateValue(expression: string, kind: "date" | "time", context: ExportTem
   return { value: value.format(actualFormat) };
 }
 
-function substitute(template: string, context: ExportTemplateContext): { value: string; errors: string[] } {
-  const { matches, errors } = variableMatches(template);
+function substitute(
+  template: string,
+  context: ExportTemplateContext,
+): { value: string; issues: TemplateIssue[] } {
+  const { matches, issues } = variableMatches(template);
   let value = "";
   let cursor = 0;
   for (const match of matches) {
@@ -117,15 +151,15 @@ function substitute(template: string, context: ExportTemplateContext): { value: 
     if (dateLike) {
       const kind = dateLike[1] === "time" || dateLike[1] === "current_time" ? "time" : "date";
       const resolved = dateValue(`${kind === "date" ? "date" : "time"}${dateLike[2] ?? ""}`, kind, context);
-      if (resolved.error) errors.push(resolved.error);
+      if (resolved.issue) issues.push(resolved.issue);
       value += resolved.value ?? match.raw;
       continue;
     }
-    errors.push(`変数「{{${body}}}」を解釈できません。`);
+    issues.push({ code: "unknownVariable", params: { body } });
     value += match.raw;
   }
   value += template.slice(cursor);
-  return { value, errors };
+  return { value, issues };
 }
 
 function normalizeFolder(value: string): string {
@@ -145,9 +179,9 @@ export function resolveExportDestination(
 ): ExportDestination {
   const folder = substitute(folderTemplate || DEFAULT_EXPORT_FOLDER, context);
   const filename = substitute(filenameTemplate || DEFAULT_EXPORT_FILENAME, context);
-  const errors = [
-    ...folder.errors.map((error) => `フォルダー: ${error}`),
-    ...filename.errors.map((error) => `ファイル名: ${error}`),
+  const errors: ExportTemplateError[] = [
+    ...folder.issues.map((issue) => ({ field: "folder" as const, ...issue })),
+    ...filename.issues.map((issue) => ({ field: "filename" as const, ...issue })),
   ];
 
   const normalizedFolder = normalizeFolder(folder.value);
@@ -156,10 +190,13 @@ export function resolveExportDestination(
     .replace(/\s+/g, " ")
     .trim();
   if (!name) {
-    errors.push("ファイル名が空です。");
+    errors.push({ field: "filename", code: "emptyFilename" });
   } else if (!/\.md$/i.test(name)) {
-    if (/\.[a-z0-9]{1,5}$/i.test(name)) errors.push("ファイル名は .md で終わる必要があります。");
-    else name += ".md";
+    if (/\.[a-z0-9]{1,5}$/i.test(name)) {
+      errors.push({ field: "filename", code: "missingMarkdownExtension" });
+    } else {
+      name += ".md";
+    }
   }
 
   return {

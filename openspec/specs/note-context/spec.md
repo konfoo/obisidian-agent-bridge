@@ -93,3 +93,22 @@ Wiki-link extraction SHALL ignore code spans, fenced code blocks, and image embe
 #### Scenario: A chat reference has a heading
 - **WHEN** a chat prompt references `[[Note#Heading]]`
 - **THEN** the plugin warns and does not attach that note
+
+### Requirement: Wiki links are resolved only for chat composer input
+
+The plugin SHALL resolve `[[...]]` note references only when the prompt originates from the chat composer. It SHALL send `[[...]]` in public API task prompts and note button prompts as literal text and SHALL NOT attach those linked notes. A note button SHALL attach note content only through `context: hosting`.
+
+#### Scenario: An API prompt contains a wiki link
+
+- **WHEN** a caller starts a task whose prompt contains `[[Note]]`
+- **THEN** the link is sent as literal text and the linked note is not attached
+
+#### Scenario: A button prompt contains a wiki link
+
+- **WHEN** an `agent-bridge` button block prompt contains `[[Note]]`
+- **THEN** the link is sent as literal text and the linked note is not attached
+
+#### Scenario: The chat composer contains a wiki link
+
+- **WHEN** the user sends a prompt from the chat composer with `[[Note]]`
+- **THEN** the linked note is resolved and attached as before

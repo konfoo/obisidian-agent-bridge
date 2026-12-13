@@ -47,7 +47,7 @@ describe("task config", () => {
         await task.start();
         const result = await task.result;
         expect(result.status).toBe("error");
-        expect(result.error).toContain("タスクでは変更できません");
+        expect(result.error).toContain("cannot be changed in a task");
         expect(chat.current.session?.entities).toHaveLength(0);
       } finally {
         chat.dispose();

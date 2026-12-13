@@ -1,5 +1,6 @@
-import { textOf, type ContentBlock, type SessionEntity, type SessionState, type ToolCallEntity } from "../session/state";
-import { strings } from "./strings";
+import { type ContentBlock, type SessionEntity, type SessionState, type ToolCallEntity } from "../session/state";
+import { strings } from "../i18n";
+import { exportTextOf } from "./message-text";
 
 export interface TranscriptMeta {
   agentName?: string;
@@ -50,7 +51,7 @@ function userMessageMarkdown(content: ContentBlock[] | undefined, normalize?: (t
   const visible = (content ?? []).filter(
     (block) => block.type !== "image" && block.type !== "resource" && block.type !== "resource_link",
   );
-  const text = textOf(visible).trim();
+  const text = exportTextOf(visible).trim();
   return normalize ? normalize(text) : text;
 }
 
@@ -58,7 +59,7 @@ function userMessageMarkdown(content: ContentBlock[] | undefined, normalize?: (t
 export function entityMarkdown(entity: SessionEntity): string {
   if (entity.kind === "message") {
     if (entity.type === "agent_thought") return "";
-    return textOf(entity.content).trim();
+    return exportTextOf(entity.content).trim();
   }
   if (entity.kind === "tool_call") {
     const output = toolCallMarkdown(entity);

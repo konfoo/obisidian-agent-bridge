@@ -158,3 +158,32 @@ A task SHALL use the plugin's configured defaults for `mode` and `collaboration_
 #### Scenario: Auto approval is active
 - **WHEN** an auto-approval task receives a mode-changing permission option
 - **THEN** the task does not change its mode
+
+### Requirement: Failure causes map to stable reasons
+
+A task that ends with `status: "error"` SHALL report the cause as `needs-input` when an auto-approval task stops on elicitation, `permission-unavailable` when no `allow_once` option exists, `agent-error` when the agent reports an error or an error stop reason, `connection-lost` when the agent process or connection fails, and `unknown` for any other error.
+
+#### Scenario: An auto-approval task receives a question
+
+- **WHEN** an auto-approval task receives an elicitation request
+- **THEN** the task ends with `error` and `failureReason: "needs-input"`
+
+#### Scenario: An auto-approval task has no one-time permission
+
+- **WHEN** an auto-approval task receives a permission request without an `allow_once` option
+- **THEN** the task ends with `error` and `failureReason: "permission-unavailable"`
+
+#### Scenario: The agent reports an error
+
+- **WHEN** the agent ends the turn with an error stop reason or reports an error
+- **THEN** the task ends with `error` and `failureReason: "agent-error"`
+
+#### Scenario: The connection is lost
+
+- **WHEN** the agent process or connection fails during a task
+- **THEN** the task ends with `error` and `failureReason: "connection-lost"`
+
+#### Scenario: An error has no specific cause
+
+- **WHEN** a task ends with an error that is not one of the documented causes
+- **THEN** the task ends with `error` and `failureReason: "unknown"`

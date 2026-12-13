@@ -56,3 +56,32 @@ export function adjustScrollForDockChange(input: DockScrollInput): number {
   }
   return Math.max(0, Math.min(input.scrollTop, input.nextScrollHeight - input.nextClientHeight));
 }
+
+export interface TranscriptScrollInput extends DockScrollInput {
+  /** The user is following the latest output; bottom wins over anchor preservation. */
+  followBottom: boolean;
+}
+
+export interface AnchorScrollInput {
+  scrollTop: number;
+  previousAnchorTop: number;
+  nextAnchorTop: number;
+  maxScrollTop: number;
+}
+
+/**
+ * Keeps an anchor element at the same viewport position when content above it
+ * changes height, for example after a Markdown re-render.
+ */
+export function adjustScrollForAnchorChange(input: AnchorScrollInput): number {
+  const shifted = input.scrollTop + (input.nextAnchorTop - input.previousAnchorTop);
+  return Math.max(0, Math.min(input.maxScrollTop, shifted));
+}
+
+/** Resolves a dock-height change for the transcript scroll position. */
+export function resolveTranscriptScroll(input: TranscriptScrollInput): number {
+  if (input.followBottom) {
+    return Math.max(0, input.nextScrollHeight - input.nextClientHeight);
+  }
+  return adjustScrollForDockChange(input);
+}

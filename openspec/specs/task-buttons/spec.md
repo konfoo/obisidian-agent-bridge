@@ -89,3 +89,41 @@ The creation command SHALL generate an ID in the form `task-<time>-<sequence>-<r
 #### Scenario: A button is created
 - **WHEN** the user creates a task button
 - **THEN** the inserted block contains a generated `id`
+
+### Requirement: Button prompts are passed through unchanged
+
+A button block's `prompt` SHALL be sent to the agent as text without expanding `$skill` tokens, wiki links, or other prompt syntax. The plugin SHALL NOT attach notes linked from the prompt. Only `context: hosting` SHALL attach the note that contains the button.
+
+#### Scenario: A button prompt contains a skill token
+
+- **WHEN** a button block prompt contains `$openspec`
+- **THEN** the token is sent unchanged and the agent decides whether to use that skill
+
+#### Scenario: A button prompt contains a wiki link
+
+- **WHEN** a button block prompt contains `[[Note]]`
+- **THEN** the link is sent as literal text and the linked note is not attached
+
+#### Scenario: A button uses hosting context
+
+- **WHEN** a button block sets `context: hosting`
+- **THEN** the note that contains the button is attached as before
+
+### Requirement: Button-block errors follow the interface language
+
+Validation errors shown for an `agent-bridge` button block SHALL use the interface language. The parser SHALL return stable error codes, and the note renderer SHALL format them.
+
+#### Scenario: A button block is invalid in an English interface
+
+- **WHEN** an English interface renders an invalid button block
+- **THEN** the error is English
+
+#### Scenario: A button block is invalid in a Japanese interface
+
+- **WHEN** a Japanese interface renders an invalid button block
+- **THEN** the error is Japanese
+
+#### Scenario: The parser is used without a renderer
+
+- **WHEN** a caller parses a button block
+- **THEN** it receives an error code rather than localized text

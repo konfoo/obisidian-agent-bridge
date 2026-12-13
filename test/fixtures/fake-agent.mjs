@@ -20,6 +20,19 @@ const commands = [
   { type: "skill", name: "review", description: "Review changes", path: "/tmp/review" },
 ];
 
+// Used to exercise the plain-text to Markdown re-render height change.
+const markdownReply = [
+  "## Report",
+  "",
+  "| Item | Value |",
+  "| --- | --- |",
+  ...Array.from({ length: 20 }, (_, index) => `| Row ${index + 1} | ${"x".repeat(10)} |`),
+  "",
+  "```js",
+  ...Array.from({ length: 25 }, (_, index) => `const line${index + 1} = ${index + 1};`),
+  "```",
+].join("\n");
+
 // A test can make every new process fail immediately by creating this file.
 if (process.env.FAKE_AGENT_CRASH_FILE && existsSync(process.env.FAKE_AGENT_CRASH_FILE)) process.exit(6);
 
@@ -275,6 +288,7 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
   const { sessionId, prompt, idempotencyKey } = ctx.params;
   const message = text(prompt);
   const skillNames = (prompt ?? []).flatMap((block) => block.type === "skill" && typeof block.name === "string" ? [block.name] : []);
+  const resourceCount = (prompt ?? []).filter((block) => block.type === "resource").length;
   log(`prompt: ${message} skills=${skillNames.join(",") || "-"} key=${idempotencyKey ?? "-"}`);
   currentSession = sessionId;
 
@@ -398,6 +412,18 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
       send(ctx.client, childId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
     }
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "spawned" } });
+  } else if (message.startsWith("markdown-anchor")) {
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: markdownReply } });
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a2", content: { type: "text", text: "Done." } });
+    update({
+      sessionUpdate: "agent_message_chunk",
+      messageId: "a3",
+      content: { type: "text", text: Array.from({ length: 80 }, (_, index) => `Tail line ${index + 1}`).join("\n\n") },
+    });
+    if (message === "markdown-anchor-slow") await new Promise((resolve) => setTimeout(resolve, 1500));
+  } else if (message === "markdown" || message === "markdown-slow") {
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: markdownReply } });
+    if (message === "markdown-slow") await new Promise((resolve) => setTimeout(resolve, 1500));
   } else if (skillNames.length > 0) {
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `skills:${skillNames.join(",")}` } });
   } else if (message === "commands") {
@@ -415,6 +441,32 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
     save();
     update({ sessionUpdate: "config_option_update", configOptions: configOptionsFor(sessionId) });
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `collaboration=${values.collaboration_mode}` } });
+  } else if (message.startsWith("probe-resources")) {
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `resources:${resourceCount};text:${message}` } });
+  } else if (message === "probe-plan") {
+    update({
+      sessionUpdate: "plan_update",
+      plan: {
+        type: "items",
+        planId: "probe-plan",
+        entries: [
+          { content: "First step", priority: "high", status: "in_progress" },
+          { content: "Second step", priority: "medium", status: "pending" },
+        ],
+      },
+    });
+    update({ sessionUpdate: "tool_call_update", toolCallId: "probe-tool", title: "probe tool", kind: "other", status: "in_progress" });
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "probe-plan:done" } });
+  } else if (message === "probe-agent-error") {
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "probe-agent-error:before" } });
+    running = false;
+    update({
+      sessionUpdate: "state_update",
+      state: "idle",
+      stopReason: "error",
+      error: { message: "probe agent error" },
+    });
+    return { messageId };
   } else {
     update({ sessionUpdate: "tool_call_update", toolCallId: "c1", title: "echo hi", kind: "execute", status: "in_progress" });
     update({ sessionUpdate: "tool_call_content_chunk", toolCallId: "c1", content: { type: "text", text: "hi" } });
@@ -431,6 +483,12 @@ app.onRequest("_session/steering", (params) => params, async (ctx) => {
   const { sessionId, prompt } = ctx.params;
   const update = (value) => send(ctx.client, sessionId, value);
   if (running) {
+    const steerText = text(prompt);
+    update({
+      sessionUpdate: "user_message_chunk",
+      messageId: `steer-${Date.now()}`,
+      content: { type: "text", text: steerText },
+    });
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: " steered" } });
     running = false;
     update({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });

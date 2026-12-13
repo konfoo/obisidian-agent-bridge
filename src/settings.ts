@@ -15,6 +15,8 @@ import type { SessionUsage } from "./session/state";
 import { probeAgent, type AgentProbeResult } from "./acp/probe";
 import { parseKeyValue, parseLines } from "./settings-parsers";
 import { copyText } from "./ui/clipboard";
+import { strings } from "./i18n";
+import { formatExportTemplateErrors } from "./ui/export-template-text";
 import {
   type MomentLike,
   DEFAULT_EXPORT_FILENAME,
@@ -57,9 +59,6 @@ export interface AgentBridgeSettings {
   /** Development only. Runs the in-app self-test when the plugin loads. */
   selfTestOnLoad?: boolean;
 }
-
-const EXPORT_FOLDER_NAME = "出力先フォルダー";
-const EXPORT_FILENAME_NAME = "ファイル名";
 
 const CODEX_INSTALL_COMMAND = "npm install -g @agentclientprotocol/codex-acp";
 const CODEX_LOGIN_COMMAND = "codex login";
@@ -125,7 +124,7 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
   private templateContext() {
     return {
       date: new Date(),
-      session: this.plugin.currentSessionTitle() ?? "Session",
+      session: this.plugin.currentSessionTitle() ?? strings.history.untitled,
       moment: (value: Date): MomentLike => (moment as unknown as (input: Date) => MomentLike)(value),
     };
   }
@@ -136,12 +135,11 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
       kind === "filename" ? value : this.plugin.settings.exportFilename,
       this.templateContext(),
     );
-    const prefix = kind === "folder" ? "フォルダー: " : "ファイル名: ";
-    return destination.errors.find((error) => error.startsWith(prefix))?.slice(prefix.length);
+    return formatExportTemplateErrors(destination.errors, kind)[0];
   }
 
   private renderExportPreview(setting: Setting, group: SettingGroup): () => void {
-    setting.setName("保存先のプレビュー");
+    setting.setName(strings.settings.export.previewName);
     setting.descEl.addClass("agent-bridge-export-preview");
     const inputs: HTMLInputElement[] = [];
     const update = () => {
@@ -149,24 +147,24 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
       const filename = inputs[1]?.value ?? this.plugin.settings.exportFilename;
       const destination = resolveExportDestination(folder, filename, this.templateContext());
       setting.descEl.empty();
-      if (destination.errors.length > 0) {
-        setting.descEl.createDiv({ cls: "agent-bridge-export-error", text: destination.errors[0] });
+      const messages = formatExportTemplateErrors(destination.errors);
+      if (messages.length > 0) {
+        setting.descEl.createDiv({ cls: "agent-bridge-export-error", text: messages[0] });
       }
-      setting.descEl.createDiv({ cls: "agent-bridge-export-preview-row", text: `フォルダー: ${destination.folder}` });
       setting.descEl.createDiv({
         cls: "agent-bridge-export-preview-row",
-        text: `ファイル名: ${destination.filename || "（未設定）"}`,
+        text: `${strings.settings.export.folderPrefix}${destination.folder}`,
+      });
+      setting.descEl.createDiv({
+        cls: "agent-bridge-export-preview-row",
+        text: `${strings.settings.export.filenamePrefix}${destination.filename || strings.settings.export.unset}`,
       });
     };
 
     const attach = () => {
-      const rows = [...group.listEl.querySelectorAll<HTMLElement>(".setting-item")];
-      const find = (name: string) =>
-        rows.find((row) => row.querySelector(".setting-item-name")?.textContent === name)?.querySelector<HTMLInputElement>("input");
-      const folderInput = find(EXPORT_FOLDER_NAME);
-      const filenameInput = find(EXPORT_FILENAME_NAME);
-      if (folderInput) inputs[0] = folderInput;
-      if (filenameInput) inputs[1] = filenameInput;
+      const textInputs = group.listEl.querySelectorAll<HTMLInputElement>('.setting-item input[type="text"]');
+      if (textInputs[0]) inputs[0] = textInputs[0];
+      if (textInputs[1]) inputs[1] = textInputs[1];
       for (const input of inputs) input.addEventListener("input", update);
       update();
     };
@@ -183,17 +181,17 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
 
   private renderConnectionStatus(setting: Setting): () => void {
     setting.settingEl.addClass("agent-bridge-settings-status-card");
-    setting.setName("接続状態");
+    setting.setName(strings.settings.connectionStatus);
     setting.descEl.addClass("agent-bridge-settings-status-desc");
 
     let testButton: ButtonComponent | undefined;
     setting.addButton((button) => {
       testButton = button;
-      button.setButtonText("接続テスト").setCta();
+      button.setButtonText(strings.settings.connectionTest).setCta();
       button.onClick(() => void this.runProbe());
     });
     setting.addButton((button) => {
-      button.setButtonText("チャットを開く");
+      button.setButtonText(strings.settings.openChat);
       button.onClick(() => void this.plugin.activateView());
     });
 
@@ -207,32 +205,34 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
 
       if (state.status === "idle") {
         dot.addClass("is-idle");
-        title.setText("未確認");
-        detail.setText("「接続テスト」で codex-acp を起動できるか確認します。");
+        title.setText(strings.settings.probe.idleTitle);
+        detail.setText(strings.settings.probe.idleDetail);
       } else if (state.status === "testing") {
         dot.addClass("is-testing");
-        title.setText("確認中…");
-        detail.setText("エージェントの initialize 応答を待っています。");
+        title.setText(strings.settings.probe.testingTitle);
+        detail.setText(strings.settings.probe.testingDetail);
       } else if (state.result.ok && state.result.info) {
         const info = state.result.info;
         dot.addClass("is-ok");
-        title.setText("接続OK");
+        title.setText(strings.settings.probe.okTitle);
         const version = info.agentVersion ? ` ${info.agentVersion}` : "";
         detail.setText(
           `${info.agentName}${version} / ACP v${info.protocolVersion} / ${this.authLabel(state.result)}`,
         );
         if (state.result.authState === "unauthenticated") {
-          this.renderCommand(detail, "ログイン", CODEX_LOGIN_COMMAND);
+          this.renderCommand(detail, strings.settings.codex.loginLabel, CODEX_LOGIN_COMMAND);
         }
       } else {
         dot.addClass("is-error");
-        title.setText("接続できません");
+        title.setText(strings.settings.probe.failedTitle);
         this.renderProbeError(detail, state.result);
       }
 
       if (testButton) {
         testButton.setDisabled(state.status === "testing");
-        testButton.setButtonText(state.status === "testing" ? "確認中…" : "接続テスト");
+        testButton.setButtonText(
+          state.status === "testing" ? strings.settings.testingButton : strings.settings.connectionTest,
+        );
       }
     };
 
@@ -245,21 +245,21 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
 
   private renderCodexSetup(setting: Setting): void {
     setting.settingEl.addClass("agent-bridge-settings-setup-card");
-    setting.setName("Codex を使う");
-    setting.setDesc("ACP v2 対応の codex-acp をインストールして接続します。");
+    setting.setName(strings.settings.codex.name);
+    setting.setDesc(strings.settings.codex.desc);
 
     const body = setting.descEl.createDiv({ cls: "agent-bridge-settings-setup" });
-    body.createDiv({ cls: "agent-bridge-settings-step-title", text: "1. インストール" });
-    this.renderCommand(body, "コマンド", CODEX_INSTALL_COMMAND);
-    body.createDiv({ cls: "agent-bridge-settings-step-title", text: "2. 認証" });
+    body.createDiv({ cls: "agent-bridge-settings-step-title", text: strings.settings.codex.installHeading });
+    this.renderCommand(body, strings.settings.codex.commandLabel, CODEX_INSTALL_COMMAND);
+    body.createDiv({ cls: "agent-bridge-settings-step-title", text: strings.settings.codex.authHeading });
     this.renderCommand(body, "ChatGPT / SSO", CODEX_LOGIN_COMMAND);
     body.createDiv({
       cls: "agent-bridge-settings-note",
-      text: "ChatGPT / SSO は Codex CLI などで事前にログインしてください。プラグインはログイン操作を行いません。",
+      text: strings.settings.codex.authDesc,
     });
     body.createDiv({
       cls: "agent-bridge-settings-note",
-      text: "Node.js と npm が必要です。インストール後は「接続テスト」を実行してください。",
+      text: strings.settings.codex.requirements,
     });
     this.renderDocsLink(body);
   }
@@ -268,17 +268,17 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
     const row = container.createDiv({ cls: "agent-bridge-settings-command" });
     row.createSpan({ cls: "agent-bridge-settings-command-label", text: label });
     row.createEl("code", { cls: "agent-bridge-settings-command-text", text: command });
-    const button = new ButtonComponent(row).setButtonText("コピー");
+    const button = new ButtonComponent(row).setButtonText(strings.settings.copy);
     button.onClick(async () => {
       const copied = await copyText(command);
-      new Notice(copied ? "コピーしました。" : "コピーできませんでした。");
+      new Notice(copied ? strings.settings.copied : strings.settings.copyFailed);
     });
   }
 
   private renderDocsLink(container: HTMLElement): void {
     const link = container.createEl("a", {
       cls: "agent-bridge-settings-link",
-      text: "codex-acp のセットアップ手順を開く",
+      text: strings.settings.codex.setupLink,
     });
     link.setAttr("href", CODEX_SETUP_URL);
     link.addEventListener("click", (event) => {
@@ -290,57 +290,57 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
   private renderProbeError(container: HTMLElement, result: AgentProbeResult): void {
     container.createDiv({
       cls: "agent-bridge-settings-error-detail",
-      text: result.error ?? "不明なエラーが発生しました。",
+      text: result.error ?? strings.settings.probe.unknownError,
     });
     switch (result.kind) {
       case "not-found":
         container.createDiv({
           cls: "agent-bridge-settings-note",
-          text: "codex-acp が見つかりません。次のコマンドでインストールするか、Advanced で実行ファイルのフルパスを指定してください。",
+          text: strings.settings.probe.notFound,
         });
-        this.renderCommand(container, "インストール", CODEX_INSTALL_COMMAND);
+        this.renderCommand(container, strings.settings.codex.installLabel, CODEX_INSTALL_COMMAND);
         break;
       case "protocol":
         container.createDiv({
           cls: "agent-bridge-settings-note",
-          text: "このエージェントは ACP v2 に対応していません。Codex (codex-acp) を利用してください。",
+          text: strings.settings.probe.notV2,
         });
         this.renderDocsLink(container);
         break;
       case "auth":
         container.createDiv({
           cls: "agent-bridge-settings-note",
-          text: "エージェントのログインが必要です。Codex CLI などでログインしてから、もう一度接続テストを実行してください。",
+          text: strings.settings.probe.loginRequired,
         });
         this.renderCommand(container, "ChatGPT / SSO", CODEX_LOGIN_COMMAND);
         break;
       case "timeout":
         container.createDiv({
           cls: "agent-bridge-settings-note",
-          text: "15秒以内に応答がありませんでした。実行ファイル、起動引数、診断ログを確認してください。",
+          text: strings.settings.probe.timeout,
         });
         break;
       case "spawn":
         container.createDiv({
           cls: "agent-bridge-settings-note",
-          text: "エージェントの起動に失敗しました。実行ファイルと環境変数を確認してください。",
+          text: strings.settings.probe.startFailed,
         });
         break;
       default:
         container.createDiv({
           cls: "agent-bridge-settings-note",
-          text: "接続テストに失敗しました。診断ログを有効にすると、詳細を確認できます。",
+          text: strings.settings.probe.failed,
         });
         break;
     }
   }
 
   private authLabel(result: AgentProbeResult): string {
-    if (result.authState === "authenticated") return "ログイン済み";
-    if (result.authState === "unauthenticated") return "未ログイン";
-    if (result.authState === "not_required") return "認証不要";
-    if (result.info?.authMethods.length === 0) return "認証不要";
-    return "認証状態不明";
+    if (result.authState === "authenticated") return strings.settings.probe.authAuthenticated;
+    if (result.authState === "unauthenticated") return strings.settings.probe.authUnauthenticated;
+    if (result.authState === "not_required") return strings.settings.probe.authNotRequired;
+    if (result.info?.authMethods.length === 0) return strings.settings.probe.authNotRequired;
+    return strings.settings.probe.authUnknown;
   }
 
   private async runProbe(): Promise<void> {
@@ -374,16 +374,16 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
   override getSettingDefinitions(): SettingDefinitionItem<keyof AgentBridgeSettings>[] {
     return [
       {
-        name: "接続状態",
+        name: strings.settings.connectionStatus,
         id: "connection-status",
         render: (setting) => this.renderConnectionStatus(setting),
       },
       {
         type: "group",
-        heading: "エージェント",
+        heading: strings.settings.sections.agent,
         items: [
           {
-            name: "Codex のセットアップ",
+            name: strings.settings.sections.codexSetup,
             id: "codex-setup",
             render: (setting) => this.renderCodexSetup(setting),
           },
@@ -391,16 +391,16 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
       },
       {
         type: "group",
-        heading: "作業ディレクトリ",
+        heading: strings.settings.sections.workspace,
         items: [
           {
-            name: "Vault を直接読み書きさせる",
-            desc: "オンの場合、エージェントはこの Vault のファイルを直接読み書きできます。必要な場合だけオンにしてください。",
+            name: strings.settings.workspace.vaultAccessName,
+            desc: strings.settings.workspace.vaultAccessDesc,
             control: { type: "toggle", key: "useVaultAsWorkspace" },
           },
           {
-            name: "作業ディレクトリ",
-            desc: `Vault を使わないときにエージェントが作業するフォルダーです。空欄なら ${DEFAULT_WORKSPACE_DIR} です。`,
+            name: strings.settings.workspace.directoryName,
+            desc: strings.settings.workspace.directoryDesc(DEFAULT_WORKSPACE_DIR),
             control: { type: "text", key: "workspaceDir" },
             visible: () => !this.plugin.settings.useVaultAsWorkspace,
           },
@@ -408,31 +408,31 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
       },
       {
         type: "group",
-        heading: "会話",
+        heading: strings.settings.sections.conversation,
         items: [
           {
-            name: "前回の会話を開く",
-            desc: "会話を開いたとき、最後に使っていた会話をエージェントの履歴から復元します。",
+            name: strings.settings.conversation.restoreName,
+            desc: strings.settings.conversation.restoreDesc,
             control: { type: "toggle", key: "restoreLastSession" },
           },
           {
-            name: "モデルと推論の強さ",
-            desc: "通常はチャット画面の入力欄の下にあるセレクターで変更します。新しい会話の初期値を固定したい場合だけ、Advanced の「新しい会話の既定値」を使います。",
+            name: strings.settings.conversation.modelReasoningName,
+            desc: strings.settings.conversation.modelReasoningDesc,
           },
         ],
       },
       {
         type: "group",
-        heading: "チャット履歴",
+        heading: strings.settings.sections.history,
         items: [
           {
-            name: "自動で書き出す",
-            desc: "ターンが終わるたびに、同じ会話の Markdown を更新します。",
+            name: strings.settings.history.autoExportName,
+            desc: strings.settings.history.autoExportDesc,
             control: { type: "toggle", key: "exportAuto" },
           },
           {
-            name: EXPORT_FOLDER_NAME,
-            desc: "Vault 内のフォルダーです。{{date}}、{{session}} と / を使えます。空欄なら Agent Bridge です。使用できない文字は - に置き換えます。",
+            name: strings.settings.export.folderName,
+            desc: strings.settings.export.folderDesc,
             control: {
               type: "text",
               key: "exportFolder",
@@ -440,8 +440,8 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
             },
           },
           {
-            name: EXPORT_FILENAME_NAME,
-            desc: "既定は {{date:YYYY-MM-DD_HH:mm}}_{{session}}.md です。{{date+1d:...}} や {{date<startOf=week>:...}} も使えます。使用できない文字（: など）は - に置き換えます。",
+            name: strings.settings.export.filenameName,
+            desc: strings.settings.export.filenameDesc,
             control: {
               type: "text",
               key: "exportFilename",
@@ -449,23 +449,23 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
             },
           },
           {
-            name: "保存先のプレビュー",
+            name: strings.settings.export.previewName,
             render: (setting, group) => this.renderExportPreview(setting, group),
           },
         ],
       },
       {
         type: "group",
-        heading: "接続",
+        heading: strings.settings.sections.connection,
         items: [
           {
-            name: "接続が切れたら自動で再接続する",
-            desc: "待機時間を延ばしながら自動で再接続し、会話の復元を試みます。",
+            name: strings.settings.connection.autoReconnectName,
+            desc: strings.settings.connection.autoReconnectDesc,
             control: { type: "toggle", key: "autoReconnect" },
           },
           {
-            name: "自動再接続の回数",
-            desc: "この回数を超えると、手動で再接続するまで待機します。",
+            name: strings.settings.connection.maxAttemptsName,
+            desc: strings.settings.connection.maxAttemptsDesc,
             control: {
               type: "number",
               key: "autoReconnectMaxAttempts",
@@ -476,39 +476,39 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
             },
           },
           {
-            name: "診断ログ",
-            desc: "接続のやり取りをプラグインのフォルダーに記録します。会話の内容も含まれます。",
+            name: strings.settings.connection.diagnosticName,
+            desc: strings.settings.connection.diagnosticDesc,
             control: { type: "toggle", key: "diagnosticLog" },
           },
         ],
       },
       {
         type: "page",
-        name: "Advanced",
-        desc: "実行ファイル、起動引数、環境変数、新しい会話の既定値を指定します。",
+        name: strings.settings.advanced.name,
+        desc: strings.settings.advanced.desc,
         items: [
           {
-            name: "実行ファイル",
-            desc: "既定は codex-acp です。PATH が通らない場合はフルパスを指定してください。",
+            name: strings.settings.advanced.commandName,
+            desc: strings.settings.advanced.commandDesc,
             control: {
               type: "text",
               key: "agentCommand",
-              validate: (value) => value.trim() ? undefined : "実行ファイルを指定してください。",
+              validate: (value) => value.trim() ? undefined : strings.settings.advanced.commandRequired,
             },
           },
           {
-            name: "起動引数",
-            desc: "1行に1つの引数を書きます。通常は空欄のままにしてください。",
+            name: strings.settings.advanced.argsName,
+            desc: strings.settings.advanced.argsDesc,
             control: { type: "textarea", key: "agentArgs", rows: 4 },
           },
           {
-            name: "環境変数",
-            desc: "1行に1つの KEY=value を書きます。エージェント固有の環境変数を指定する場合に使います。設定ファイルに平文で保存されます。",
+            name: strings.settings.advanced.envName,
+            desc: strings.settings.advanced.envDesc,
             control: { type: "textarea", key: "agentEnv", rows: 4 },
           },
           {
-            name: "新しい会話の既定値（任意）",
-            desc: "新しい会話の初期値を固定したい場合だけ、1行に1つ configId=value を書きます。モデルや推論の強さは、通常はチャット画面のセレクターで変更します。",
+            name: strings.settings.advanced.defaultsName,
+            desc: strings.settings.advanced.defaultsDesc,
             control: { type: "textarea", key: "sessionOptions", rows: 4 },
           },
         ],

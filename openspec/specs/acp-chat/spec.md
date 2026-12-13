@@ -238,3 +238,327 @@ The inline form and its height changes SHALL NOT change the chat content width o
 #### Scenario: A label is long
 - **WHEN** a field label or value is longer than the card width
 - **THEN** it wraps without horizontal scrolling
+
+### Requirement: Session controls form a compact status row
+
+The chat SHALL present advertised config options in a single compact row below the composer. The controls SHALL use a low-weight text presentation, SHALL remain on one line, and SHALL scroll horizontally when the available width is insufficient. Option descriptions SHALL be available on demand and SHALL NOT occupy a persistent description line.
+
+#### Scenario: Several config options are advertised
+
+- **WHEN** the agent advertises model, reasoning, permission, and collaboration options
+- **THEN** the chat renders them in one compact row rather than several bordered control groups
+
+#### Scenario: The sidebar is narrow
+
+- **WHEN** the config row is wider than the chat view
+- **THEN** the row scrolls horizontally and does not wrap into multiple lines
+
+#### Scenario: The user inspects an option
+
+- **WHEN** the user focuses or hovers a config control
+- **THEN** its description is available as a tooltip without reserving space below the row
+
+### Requirement: The composer prioritizes a multi-line writing area
+
+The chat composer SHALL provide a writing area with enough minimum height for several lines of text, comfortable internal padding, and the existing maximum growth limit. Attach and send actions SHALL remain usable.
+
+#### Scenario: The composer is empty
+- **WHEN** the chat opens with an empty composer
+- **THEN** the input area is visibly larger than a single-line field
+
+#### Scenario: The user writes several lines
+- **WHEN** the text grows beyond the minimum height
+- **THEN** the input expands up to the existing maximum height
+
+### Requirement: Model and reasoning use adjacent controls
+
+When the agent advertises both model and reasoning-effort options, the chat SHALL render two adjacent compact controls, each showing its own current value. Each control SHALL open its own picker. The model picker SHALL provide a search field and show the current selection. Long model labels SHALL truncate and expose the full value in a tooltip. If only one option is advertised, the chat SHALL render only that control.
+
+#### Scenario: Both model and reasoning are advertised
+
+- **WHEN** the agent advertises model and reasoning options
+- **THEN** the chat shows a model control and a reasoning control next to each other, not one combined label
+
+#### Scenario: The model list is long
+
+- **WHEN** the user opens the model picker
+- **THEN** the picker provides a search field and scrollable model choices
+
+#### Scenario: A model name is long
+
+- **WHEN** the current model name exceeds the control width
+- **THEN** the label truncates and the full value is available in a tooltip
+
+#### Scenario: The user opens reasoning
+
+- **WHEN** the user activates the reasoning control
+- **THEN** a separate picker shows the available reasoning levels and the current value
+
+#### Scenario: The user changes reasoning
+
+- **WHEN** the user selects another reasoning level
+- **THEN** the session uses that level and the reasoning control shows the new value
+
+#### Scenario: Only one option is advertised
+
+- **WHEN** the agent advertises only a model or only a reasoning option
+- **THEN** the chat renders that control directly and does not show an empty control
+
+### Requirement: Model selection continues to reasoning
+
+After a model is selected, the chat SHALL continue to the reasoning picker when the refreshed options offer more than one reasoning level, and SHALL apply the only level directly when there is one. If the user dismisses the reasoning picker, the selected model SHALL remain in effect.
+
+#### Scenario: The selected model has several reasoning levels
+
+- **WHEN** the user selects a model and the refreshed options offer several reasoning levels
+- **THEN** the reasoning picker opens next and the model remains selected
+
+#### Scenario: The selected model has one reasoning level
+
+- **WHEN** the user selects a model with only one reasoning level
+- **THEN** the chat applies that level without opening another picker
+
+#### Scenario: The user dismisses the reasoning picker
+
+- **WHEN** the reasoning picker closes without a selection after a model change
+- **THEN** the selected model remains in effect
+
+### Requirement: Permission mode uses a preset picker
+
+The chat SHALL render the permission `mode` option as a compact control showing the current preset. Activating it SHALL open a picker with the available presets and their descriptions. A preset that grants unrestricted access SHALL be visually marked as dangerous. Selecting a preset SHALL apply it to the current session. In a task view where the option is locked, the chat SHALL render a read-only summary with a lock indication instead of an interactive control.
+
+#### Scenario: The user opens permission presets
+
+- **WHEN** the user activates the permission control
+- **THEN** a picker shows the presets with descriptions and the current value marked
+
+#### Scenario: An unrestricted preset is offered
+
+- **WHEN** the picker includes a full-access preset
+- **THEN** that preset is visually marked as dangerous
+
+#### Scenario: The user selects a permission preset
+
+- **WHEN** the user selects another preset
+- **THEN** the session uses that preset and the control shows the new value
+
+#### Scenario: The permission option is locked
+
+- **WHEN** a task view locks the permission option
+- **THEN** the control is read-only and shows a lock indication
+
+### Requirement: Build and Plan use a compact toggle
+
+When the collaboration option has a small set of choices, the chat SHALL render it as a segmented control, using `Build` for the `default` value and `Plan` for the `plan` value. The current choice SHALL be marked. Selecting a choice SHALL apply it to the current session. A larger choice set SHALL use a picker instead. In a task view where the option is locked, the control SHALL be read-only with a lock indication.
+
+#### Scenario: Build and Plan are available
+
+- **WHEN** the collaboration option offers `default` and `plan`
+- **THEN** the chat shows a `Build / Plan` segmented control with the current choice marked
+
+#### Scenario: The user switches to Plan
+
+- **WHEN** the user selects `Plan`
+- **THEN** the session uses plan collaboration and the control marks Plan
+
+#### Scenario: The collaboration option has many choices
+
+- **WHEN** the collaboration option offers more than a small set of choices
+- **THEN** the chat uses a picker instead of a segmented control
+
+#### Scenario: The collaboration option is locked
+
+- **WHEN** a task view locks the collaboration option
+- **THEN** the control is read-only and shows a lock indication
+
+### Requirement: The transcript follows new output after user input
+
+When the user sends input while a turn is active, the chat SHALL move to the bottom and keep following new output. A dock-height change caused by the input receipt SHALL NOT restore the previous scroll position or turn follow mode off. When the user is reading earlier messages and no input is sent, dock-height changes SHALL preserve the visible anchor.
+
+#### Scenario: The user steers an active turn
+
+- **WHEN** the user sends an additional instruction while the agent is working
+- **THEN** the transcript moves to the bottom and remains there as new output arrives
+
+#### Scenario: The receipt chip changes the dock height
+
+- **WHEN** the input receipt appears and the interaction dock becomes taller
+- **THEN** the transcript still follows the new bottom instead of restoring the old position
+
+#### Scenario: The user is reading earlier messages
+
+- **WHEN** the interaction dock changes height without a new send
+- **THEN** the visible earlier messages remain anchored
+
+#### Scenario: A programmatic scroll completes
+
+- **WHEN** the chat scrolls to the bottom itself
+- **THEN** that position is used for subsequent scroll corrections
+
+### Requirement: Inserted steer inputs render as normal user messages
+
+When the agent echoes a steered input as a `user_message_chunk`, the chat SHALL render it as an ordinary user message and SHALL remove that input's receipt chip. Before insertion, the input SHALL remain represented by a receipt chip. Multiple receipt chips SHALL stack vertically under a compact unreflected-input heading.
+
+#### Scenario: A steer reaches the transcript
+
+- **WHEN** a steered input appears as a user message
+- **THEN** the chat shows it like a normal user message and removes its receipt chip
+
+#### Scenario: Several steers are in flight
+
+- **WHEN** multiple steers are pending or in flight
+- **THEN** only the ones not yet in the transcript appear as stacked chips under one heading
+
+#### Scenario: A steer is queued
+
+- **WHEN** an input waits for the next turn
+- **THEN** its chip says it will be sent with the next turn and offers removal
+
+#### Scenario: A steer is in flight
+
+- **WHEN** a steer has been handed to the agent but has not appeared in the transcript
+- **THEN** its chip remains visible with a sending or reflected-pending state
+
+#### Scenario: A steer cannot be confirmed
+
+- **WHEN** an input is unconfirmed or failed
+- **THEN** its chip remains visible with a warning state and its recovery action
+
+#### Scenario: An inserted steer is observed again
+
+- **WHEN** the transcript re-renders after the steer was inserted
+- **THEN** no duplicate chip reappears for that steer
+
+### Requirement: Finished subagents are removed after the parent turn
+
+When the parent turn becomes idle, the chat SHALL remove child sessions that are already idle. If a child becomes idle while the parent is already idle, that child SHALL be removed at that point. A child that is still `running` or `requires_action` SHALL remain visible. Removing a child SHALL also remove its remembered open state.
+
+#### Scenario: The parent finishes with a finished child
+
+- **WHEN** the parent turn becomes idle and a child is already idle
+- **THEN** the child panel is removed from the chat
+
+#### Scenario: A child finishes after the parent
+
+- **WHEN** a child becomes idle while the parent is already idle
+- **THEN** that child panel is removed immediately
+
+#### Scenario: A child is still working
+
+- **WHEN** the parent is idle but a child is running or requires action
+- **THEN** the child remains visible and controllable
+
+#### Scenario: The child panel is reopened
+
+- **WHEN** a removed child is no longer in the snapshot and the note re-renders
+- **THEN** no stale open state or panel remains
+
+#### Scenario: An inserted child message exists
+
+- **WHEN** a finished child is removed
+- **THEN** its transcript is no longer rendered and the parent conversation remains unchanged
+
+### Requirement: The toolbar status stays on one line
+
+The chat toolbar SHALL keep its status text on a single line. When the pane is too narrow for the full text, the status SHALL truncate with an ellipsis and SHALL expose the full text as a tooltip. The toolbar action buttons SHALL remain visible and aligned on the same row.
+
+#### Scenario: The chat pane is narrow
+
+- **WHEN** the chat pane is narrower than the status text
+- **THEN** the status truncates with an ellipsis and the toolbar keeps a single row
+
+#### Scenario: The user wants the full status
+
+- **WHEN** the user hovers the truncated status
+- **THEN** the full status text is available as a tooltip
+
+#### Scenario: A long agent name or approval count
+
+- **WHEN** the status contains a long agent name, version, or approval count
+- **THEN** the status still truncates instead of wrapping
+
+### Requirement: Configuration controls remain reachable at narrow widths
+
+The configuration row SHALL keep every control reachable. When the controls do not fit on one line, the row SHALL wrap onto additional lines instead of clipping content behind horizontal scrolling. Controls SHALL stay in their existing order and keep readable spacing between them.
+
+#### Scenario: The controls do not fit
+
+- **WHEN** the configuration controls exceed the available width
+- **THEN** the extra controls wrap onto a new line and remain visible and operable
+
+#### Scenario: The pane is wide enough
+
+- **WHEN** the configuration controls fit on one line
+- **THEN** the row stays on one line
+
+#### Scenario: A control label is long
+
+- **WHEN** a configuration value is long
+- **THEN** that control keeps its own width behavior and does not hide the other controls
+
+#### Scenario: A wrapped row is read
+
+- **WHEN** the configuration row wraps
+- **THEN** no separator appears at the start of a wrapped line
+
+### Requirement: The transcript keeps its position when messages re-render as Markdown
+
+When a running turn becomes idle, the chat SHALL render agent messages as Markdown. If the re-render changes the content height, the chat SHALL keep the reader's position: when the transcript is following new output it SHALL stay at the bottom, and when the reader is looking at earlier messages the visible message SHALL stay in place. A scroll made while a re-render is still in flight SHALL be respected.
+
+#### Scenario: The reader is following new output
+
+- **WHEN** the turn ends and Markdown re-rendering makes the transcript taller
+- **THEN** the transcript remains at the bottom
+
+#### Scenario: The reader is looking at earlier messages
+
+- **WHEN** the turn ends while the reader is scrolled up
+- **THEN** the message they were reading stays at the same place
+
+#### Scenario: The re-render does not change height
+
+- **WHEN** Markdown re-rendering leaves the content height unchanged
+- **THEN** the transcript does not move
+
+#### Scenario: The reader scrolls during the re-render
+
+- **WHEN** the reader scrolls while a re-render is still in flight
+- **THEN** the new position becomes the position to preserve
+
+#### Scenario: The anchor message disappears
+
+- **WHEN** the message used as the anchor is removed before the re-render finishes
+- **THEN** the chat leaves the scroll position unchanged instead of jumping to the top
+
+### Requirement: Locked configuration summaries use English display names
+
+Configuration names SHALL stay in English. A locked permission summary SHALL be labelled `Permissions` and SHALL show the current preset. A locked collaboration summary SHALL be labelled `Build / Plan` and SHALL show `Build` for the `default` value and `Plan` for the `plan` value. Other options SHALL keep the agent-provided name.
+
+#### Scenario: The permission option is locked
+
+- **WHEN** a task view locks the permission option
+- **THEN** the summary reads `Permissions` and the current preset, such as `Auto review`
+
+#### Scenario: The collaboration option is locked
+
+- **WHEN** a task view locks the collaboration option
+- **THEN** the summary reads `Build / Plan` and shows `Build` or `Plan`
+
+#### Scenario: Another option is locked
+
+- **WHEN** a task view locks an option without a dedicated control
+- **THEN** the summary keeps the agent-provided English name
+
+### Requirement: Dedicated configuration controls use English accessible names
+
+The permission picker title SHALL read `Permissions`. The collaboration control's accessible name SHALL read `Build / Plan`.
+
+#### Scenario: The permission picker opens
+
+- **WHEN** the user opens the permission picker
+- **THEN** its title reads `Permissions`
+
+#### Scenario: The collaboration control is read
+
+- **WHEN** a screen reader reaches the collaboration control
+- **THEN** its accessible name is `Build / Plan`

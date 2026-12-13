@@ -12,6 +12,7 @@ import {
 } from "../acp/connection";
 import {
   createSessionState,
+  textOf,
   type ContentBlock,
   type ForegroundState,
   type SessionState,
@@ -19,6 +20,7 @@ import {
   type SessionUsage,
 } from "../session/state";
 import { applySessionUpdate } from "../session/reducer";
+import { strings } from "../i18n";
 
 export type InputState = "queued" | "sending" | "accepted" | "failed" | "unconfirmed";
 
@@ -39,6 +41,8 @@ export interface PendingInput {
   /** Identifies one submission across retries after a lost connection. */
   idempotencyKey?: string;
   messageId?: string;
+  /** The transcript message the agent created for this steer. */
+  steerMessageId?: string;
   steerOutcome?: string;
   error?: string;
 }
@@ -111,6 +115,8 @@ export interface ChatSnapshot {
   session?: SessionState;
   /** Transcripts of sessions that could not be resumed, kept for reference. */
   previousSessions: SessionState[];
+  /** Automatic reconnect is enabled for this controller. */
+  autoReconnectEnabled: boolean;
   /** An automatic reconnect is scheduled. */
   autoReconnectPending: boolean;
   /** Automatic attempts are used up; only a manual reconnect remains. */
@@ -207,6 +213,7 @@ export class ChatController {
     replaying: false,
     subagents: [],
     previousSessions: [],
+    autoReconnectEnabled: false,
     autoReconnectPending: false,
     autoReconnectExhausted: false,
     reconnectAttempt: 0,
@@ -224,6 +231,8 @@ export class ChatController {
   private readonly autoReconnect: AutoReconnectOptions;
   private agent?: AgentApi;
   private readonly subagents = new Map<string, SubagentRecord>();
+  /** Steers waiting for the adapter to echo them as user messages. */
+  private pendingSteers: { inputId: string; text: string }[] = [];
   private readonly listeners = new Set<(snapshot: ChatSnapshot) => void>();
   private readonly permissionQueue: { pending: PendingPermission; resolve: (response: PermissionResponse) => void }[] = [];
   private readonly elicitationQueue: { pending: PendingElicitation; resolve: (response: ElicitationResponse) => void }[] = [];
@@ -243,6 +252,7 @@ export class ChatController {
       maxDelayMs: 30_000,
       ...options.autoReconnect,
     };
+    this.snapshot.autoReconnectEnabled = this.autoReconnect.enabled;
   }
 
   get current(): ChatSnapshot {
@@ -286,12 +296,13 @@ export class ChatController {
     if (this.snapshot.phase === "ready" || this.snapshot.phase === "connecting" || this.snapshot.phase === "reconnecting") return;
 
     this.reconnecting = true;
-    this.patch({ phase: "reconnecting", detail: "接続を復元しています…" });
+    this.patch({ phase: "reconnecting", detail: strings.controller.detail.reconnecting });
     this.rejectPending();
     this.agent?.dispose();
     this.agent = undefined;
     try {
       this.subagents.clear();
+      this.pendingSteers = [];
       this.patch({ subagents: [] });
       const agent = this.options.createAgent(this.handlers());
       this.agent = agent;
@@ -315,7 +326,7 @@ export class ChatController {
         this.patch({ session: createSessionState(previous.sessionId, previous.cwd ?? this.options.cwd), replaying: true });
         try {
           const resumed = await agent.resumeSession({ sessionId: previous.sessionId, cwd: previous.cwd ?? this.options.cwd, replay: true });
-          if (!this.replayCompleted) throw new Error("エージェントが履歴の再生を完了しませんでした。");
+          if (!this.replayCompleted) throw new Error(strings.controller.detail.replayIncomplete);
           const current = this.snapshot.session;
           if (current) this.patch({ session: { ...current, commands: resumed.commands } });
           // Unconfirmed inputs surface in the view as a resend/discard prompt.
@@ -328,7 +339,7 @@ export class ChatController {
           this.markUnconfirmedLost();
           await this.openSession();
           this.reconnectAttempt = 0;
-          this.patch({ phase: "ready", detail: `以前の会話を復元できませんでした（${describeError(error)}）。新しい会話を開始しました。`, autoReconnectPending: false, autoReconnectExhausted: false, reconnectAttempt: 0 });
+          this.patch({ phase: "ready", detail: strings.controller.detail.restoreFailed(describeError(error)), autoReconnectPending: false, autoReconnectExhausted: false, reconnectAttempt: 0 });
           return;
         }
       }
@@ -337,7 +348,7 @@ export class ChatController {
       this.markUnconfirmedLost();
       await this.openSession();
       this.reconnectAttempt = 0;
-      this.patch({ phase: "ready", detail: "このエージェントは会話の復元に対応していません。新しい会話を開始しました。", autoReconnectPending: false, autoReconnectExhausted: false, reconnectAttempt: 0 });
+      this.patch({ phase: "ready", detail: strings.controller.detail.resumeUnsupported, autoReconnectPending: false, autoReconnectExhausted: false, reconnectAttempt: 0 });
     } catch (error) {
       this.patch({ phase: "error", detail: describeError(error) });
       this.scheduleReconnect();
@@ -362,10 +373,10 @@ export class ChatController {
     const previous = this.snapshot.session;
     if (previous?.sessionId === sessionId) return true;
 
-    this.patch({ phase: "restoring", detail: "履歴を読み込んでいます…" });
+    this.patch({ phase: "restoring", detail: strings.controller.detail.loadingHistory });
     const restored = await this.resumeInto(sessionId, cwd, previous);
     if (!restored) {
-      this.patch({ phase: "ready", detail: "履歴を読み込めませんでした。", replaying: false });
+      this.patch({ phase: "ready", detail: strings.controller.detail.historyFailed, replaying: false });
       return false;
     }
     this.rejectPending();
@@ -383,12 +394,12 @@ export class ChatController {
   async setConfigOption(configId: string, value: string | boolean): Promise<{ ok: boolean; error?: string }> {
     const agent = this.agent;
     const session = this.snapshot.session;
-    if (!agent || !session || this.snapshot.phase !== "ready") return { ok: false, error: "セッションがありません。" };
-    if (this.snapshot.replaying) return { ok: false, error: "履歴を復元しています。" };
-    if (this.snapshot.configPending) return { ok: false, error: "設定を変更しています。" };
+    if (!agent || !session || this.snapshot.phase !== "ready") return { ok: false, error: strings.controller.error.noSession };
+    if (this.snapshot.replaying) return { ok: false, error: strings.controller.error.replaying };
+    if (this.snapshot.configPending) return { ok: false, error: strings.controller.error.configPending };
 
     const option = session.configOptions.find((candidate) => candidate.configId === configId);
-    if (!option) return { ok: false, error: `設定 ${configId} はありません。` };
+    if (!option) return { ok: false, error: strings.controller.error.configMissing(configId) };
     const locked = this.options.lockedConfig;
     if (
       locked
@@ -397,12 +408,12 @@ export class ChatController {
         || locked.configIds?.includes(option.configId)
       )
     ) {
-      return { ok: false, error: "この設定はタスクでは変更できません。" };
+      return { ok: false, error: strings.controller.error.configLocked };
     }
     const type = option.type === "boolean" ? "boolean" : option.type === "select" ? "id" : undefined;
-    if (!type) return { ok: false, error: "この設定は変更できません。" };
+    if (!type) return { ok: false, error: strings.controller.error.configUnsupported };
     if (type === "boolean" ? typeof value !== "boolean" : typeof value !== "string") {
-      return { ok: false, error: "設定の値が正しくありません。" };
+      return { ok: false, error: strings.controller.error.configInvalid };
     }
 
     this.patch({ configPending: configId });
@@ -436,6 +447,7 @@ export class ChatController {
     // The displayed conversation is gone; start a fresh one so the view stays usable.
     this.rejectPending();
     this.subagents.clear();
+    this.pendingSteers = [];
     this.patch({ session: undefined, inputs: [], subagents: [], previousSessions: [], detail: undefined, configPending: undefined });
     await this.openSession();
     return true;
@@ -446,12 +458,12 @@ export class ChatController {
     const agent = this.agent;
     if (!agent || this.snapshot.phase !== "ready" || !this.snapshot.supportsFork) return false;
     const previous = this.snapshot.session;
-    this.patch({ phase: "restoring", detail: "会話を分岐しています…" });
+    this.patch({ phase: "restoring", detail: strings.controller.detail.forking });
     try {
       const forked = await agent.forkSession(params);
       const restored = await this.resumeInto(forked.sessionId, params.cwd, previous);
       if (!restored) {
-        this.patch({ phase: "ready", detail: "分岐した会話を開けませんでした。", replaying: false });
+        this.patch({ phase: "ready", detail: strings.controller.detail.forkOpenFailed, replaying: false });
         return false;
       }
       this.rejectPending();
@@ -569,7 +581,7 @@ export class ChatController {
     if (!content && attachments.length === 0 && afterText.length === 0) return;
     const input: PendingInput = {
       localId: this.newId(),
-      label: options.label ?? (content || "添付"),
+      label: options.label ?? (content || strings.controller.attachment),
       blocks: [
         ...attachments,
         ...(content ? [{ type: "text", text: content } as ContentBlock] : []),
@@ -658,7 +670,7 @@ export class ChatController {
     return {
       onStatus: (status, detail) => {
         if (status !== "error") return;
-        this.handleConnectionLoss(detail ?? "接続が切れました。");
+        this.handleConnectionLoss(detail ?? strings.controller.detail.connectionLost);
       },
       onAuthState: (state) => {
         this.authSeq += 1;
@@ -676,7 +688,7 @@ export class ChatController {
           }
           this.options.onAutoApprovalBlocked?.(
             "permission",
-            "自動承認できる allow_once の許可オプションがありませんでした。",
+            strings.controller.error.autoApprovalUnavailable,
           );
           return Promise.resolve({ outcome: { outcome: "cancelled" } });
         }
@@ -689,7 +701,7 @@ export class ChatController {
         if (this.options.stopOnElicitation) {
           this.options.onAutoApprovalBlocked?.(
             "elicitation",
-            "確認が必要な質問が発生したため停止しました。",
+            strings.controller.error.elicitationStopped,
           );
           return Promise.resolve({ action: "cancel" });
         }
@@ -708,10 +720,11 @@ export class ChatController {
     this.replayCompleted = false;
     this.suppressUsage = true;
     this.subagents.clear();
+    this.pendingSteers = [];
     this.patch({ session: createSessionState(sessionId, cwd), subagents: [], replaying: true, configPending: undefined });
     try {
       const resumed = await agent.resumeSession({ sessionId, cwd, replay: true });
-      if (!this.replayCompleted) throw new Error("履歴の再生が完了しませんでした。");
+      if (!this.replayCompleted) throw new Error(strings.controller.detail.replayFailed);
       const current = this.snapshot.session;
       if (current) {
         const cachedUsage = this.options.loadUsage?.(sessionId);
@@ -743,6 +756,7 @@ export class ChatController {
     const agent = this.agent;
     if (!agent) return;
     this.subagents.clear();
+    this.pendingSteers = [];
     this.suppressUsage = false;
     this.openingSession = true;
     this.pendingSessionUpdates = [];
@@ -818,18 +832,23 @@ export class ChatController {
     const session = this.snapshot.session;
     const agent = this.agent;
     if (!input || !session || !agent) {
-      this.patchInputs([localId], { state: "failed", error: "セッションがありません。" });
+      this.patchInputs([localId], { state: "failed", error: strings.controller.error.noSession });
       return;
     }
     const active = isForegroundActive(session);
 
     if (active && this.snapshot.steeringSupported) {
       this.patchInputs([localId], { via: "steer" });
+      const steerText = textOf(input.blocks).trim();
+      if (steerText) this.pendingSteers.push({ inputId: localId, text: steerText });
       try {
         const result = await agent.steer({ sessionId: session.sessionId, prompt: input.blocks });
-        this.patchInputs([localId], { state: "accepted", steerOutcome: result.outcome ?? "unknown" });
+        const outcome = result.outcome ?? "unknown";
+        this.patchInputs([localId], { state: "accepted", steerOutcome: outcome });
+        if (outcome === "promptRequired" || outcome === "failed") this.dropPendingSteer(localId);
         return;
       } catch (error) {
+        this.dropPendingSteer(localId);
         // Only an agent without the extension falls back to a normal prompt.
         if ((error as { code?: unknown } | null)?.code !== -32601) {
           this.patchInputs([localId], { state: "failed", error: describeError(error) });
@@ -849,6 +868,23 @@ export class ChatController {
       if (isDefinitePromptFailure(error)) this.patchInputs([localId], { state: "failed", error: describeError(error) });
       else this.patchInputs([localId], { state: "unconfirmed" });
     }
+  }
+
+  private dropPendingSteer(inputId: string): void {
+    this.pendingSteers = this.pendingSteers.filter((entry) => entry.inputId !== inputId);
+  }
+
+  private matchSteerMessage(update: SessionUpdate): void {
+    if (update.sessionUpdate !== "user_message_chunk" || this.pendingSteers.length === 0) return;
+    const content = update.content as ContentBlock | undefined;
+    const text = textOf(content ? [content] : []).trim();
+    if (!text) return;
+    const index = this.pendingSteers.findIndex((entry) => entry.text === text);
+    if (index < 0) return;
+    const [entry] = this.pendingSteers.splice(index, 1);
+    if (!entry) return;
+    const messageId = typeof update.messageId === "string" ? update.messageId : "steer";
+    this.patchInputs([entry.inputId], { steerMessageId: messageId });
   }
 
   private applyUpdate(sessionId: string, update: SessionUpdate): void {
@@ -888,15 +924,19 @@ export class ChatController {
         child.stopReason = typeof update.stopReason === "string" ? update.stopReason : undefined;
       }
       this.subagents.set(sessionId, child);
+      if (parent?.foreground === "idle") this.clearFinishedSubagents();
       this.patch({ subagents: this.subagentViews() });
       return;
     }
 
     const session = applySessionUpdate(parent, update);
+    this.matchSteerMessage(update);
     this.patch({ session });
     this.pruneAcceptedInputs(session);
     if (session.foreground === "idle" && parent.foreground !== "idle") {
       if (parent.foreground === "running" || parent.foreground === "requires_action") this.options.onTurnEnd?.();
+      this.pendingSteers = [];
+      if (this.clearFinishedSubagents()) this.patch({ subagents: this.subagentViews() });
       this.flushQueue();
     }
   }
@@ -926,6 +966,21 @@ export class ChatController {
     if (remaining.length !== inputs.length) this.patch({ inputs: remaining });
   }
 
+  /**
+   * A child transcript is only useful while work is in progress. Once both the
+   * parent and the child are idle, the panel is stale and would linger above
+   * the conversation, so remove finished children.
+   */
+  private clearFinishedSubagents(): boolean {
+    let removed = false;
+    for (const [sessionId, record] of this.subagents) {
+      if (record.foreground !== "idle") continue;
+      this.subagents.delete(sessionId);
+      removed = true;
+    }
+    return removed;
+  }
+
   private applySubagentUpdate(update: SessionUpdate): void {
     const childId = typeof update.sessionId === "string" ? update.sessionId : undefined;
     if (!childId) return;
@@ -948,6 +1003,7 @@ export class ChatController {
       record.stopReason = typeof mirrored.stopReason === "string" ? mirrored.stopReason : undefined;
     }
     this.subagents.set(childId, record);
+    if (this.snapshot.session?.foreground === "idle") this.clearFinishedSubagents();
     this.patch({ subagents: this.subagentViews() });
   }
 
@@ -963,7 +1019,7 @@ export class ChatController {
         : undefined;
       return {
         sessionId: record.sessionId,
-        title: record.title ?? `サブエージェント ${index + 1}`,
+        title: record.title ?? strings.controller.subagentTitle(index + 1),
         description: record.description,
         canCancel: record.canCancel,
         foreground: record.foreground,
@@ -1004,7 +1060,7 @@ export class ChatController {
       inputs: this.snapshot.inputs.map((input) => {
         if (!sending.has(input.localId)) return input;
         if (input.via === "steer") {
-          return { ...input, state: "failed" as const, error: "接続が切れたため、追加指示が反映されたか確認できません。" };
+          return { ...input, state: "failed" as const, error: strings.controller.error.steerUnconfirmed };
         }
         return { ...input, state: "unconfirmed" as const };
       }),
@@ -1019,7 +1075,7 @@ export class ChatController {
   discardUnconfirmedPrompts(): void {
     this.patchInputs(
       this.snapshot.inputs.filter((input) => input.state === "unconfirmed").map((input) => input.localId),
-      { state: "failed", error: "送信状況を確認できないため取り消しました。" },
+      { state: "failed", error: strings.controller.error.steerCancelled },
     );
     this.patch({ detail: undefined });
   }
@@ -1027,7 +1083,7 @@ export class ChatController {
   private markUnconfirmedLost(): void {
     this.patchInputs(
       this.snapshot.inputs.filter((input) => input.state === "unconfirmed").map((input) => input.localId),
-      { state: "failed", error: "会話を復元できなかったため、送信状況を確認できません。" },
+      { state: "failed", error: strings.controller.error.steerRestoreFailed },
     );
   }
 

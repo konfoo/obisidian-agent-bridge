@@ -62,6 +62,8 @@ export interface AgentBridgeApi {
     multipleTasks: true;
     onDemandTasks: true;
     autoApproval: true;
+    failureReasons: true;
+    terminalNotifications: true;
   };
 
   runTask(request: AgentBridgeTaskRequest): Promise<AgentBridgeTaskHandle>;
@@ -106,15 +108,43 @@ handle to observe progress.
 
 | Field | Required | Description |
 | --- | --- | --- |
-| `prompt` | Yes | Instruction for the agent. Must be non-empty. |
+| `prompt` | Yes | Instruction sent to the agent as text. Must be non-empty. |
 | `title` | No | Task and tab title. Used in notices and tab labels. |
 | `owner` | No | Calling plugin ID, used for owner-scoped listing and cleanup. |
 | `presentation` | No | `tab` (default) or `on-demand`. |
-| `notify` | No | `always`, `when-hidden` (default), or `none`. |
+| `notify` | No | Waiting notices: `always`, `when-hidden` (default), or `none`. |
+| `terminalNotify` | No | Completion/failure notices: `always`, `when-hidden`, or `none` (default). |
 | `approval` | No | `manual` (default) or `auto`. Auto is API-only. |
 | `workspace` | No | `configured` (default), `vault`, or `{ cwd: "/abs/path" }`. |
 | `config` | No | ACP `configOptions` overrides for this task only. |
 | `metadata` | No | Caller-owned data returned on the handle and result. |
+
+See [Prompt conventions](#prompt-conventions) for note content, Codex skills, and progress.
+
+### Prompt conventions
+
+The `prompt` string is passed to the agent unchanged. Agent Bridge does not
+expand `[[...]]` note references, `$skill` tokens, or any other syntax inside an
+API task prompt.
+
+- **Note content**: API prompts are literal text. To give the agent note
+  content, include it in the prompt or instruct the agent to read a vault path.
+  Only a note button with `context: hosting` attaches a note automatically.
+  Chat composer input is the only place where `[[...]]` links are resolved.
+- **Skills on Codex**: include `$skill-name` in the prompt. Codex selects the
+  skill from that token. The API has no separate `skills` field, and the plugin
+  does not send structured skill blocks.
+- **Progress**: task state reports `status`, `currentTool`, and `pending`. ACP
+  plan updates are not exposed as task progress. Callers that need step-level
+  progress should keep it in their own data, such as TaskNote frontmatter or a
+  checklist.
+
+```ts
+await api.runTask({
+  prompt: "$daily-note\nCreate today's note from the calendar summary below.\n\n...",
+  presentation: "on-demand",
+});
+```
 
 ### Presentation
 
@@ -221,6 +251,12 @@ export interface AgentBridgeTaskState {
     message?: string;
   };
   autoApprovedCount?: number;
+  failureReason?:
+    | "needs-input"
+    | "permission-unavailable"
+    | "agent-error"
+    | "connection-lost"
+    | "unknown";
   error?: string;
 }
 ```
@@ -243,6 +279,10 @@ keeps the API cheap for callers that display a status line or a small badge.
 cleared when the task finishes or no tool is active. `status: "waiting"` means
 the user must answer a permission or elicitation in the task's chat.
 
+ACP plan updates are not exposed by the task API. Use `status`, `currentTool`,
+and `pending` for runtime progress, and keep step-level progress in the calling
+plugin's own data.
+
 By default the API never approves permissions or answers questions by itself.
 Call `focus()` so the user can respond in the chat. With `approval: "auto"`,
 only `allow_once` permissions are approved automatically; questions still stop
@@ -257,6 +297,12 @@ export interface AgentBridgeTaskResult {
   sessionId?: string;
   stopReason?: string;
   text: string; // final assistant message
+  failureReason?:
+    | "needs-input"
+    | "permission-unavailable"
+    | "agent-error"
+    | "connection-lost"
+    | "unknown";
   error?: string;
   autoApproved?: Array<{
     title: string;
@@ -277,6 +323,22 @@ invalid requests or startup failures.
 After an `on-demand` task completes, `focus()` still opens the same
 conversation. Any further messages typed there are normal chat messages and do
 not change the task result.
+
+### Failure reasons
+
+When a task ends with `status: "error"`, `failureReason` is a stable category
+for choosing what to do next. The `error` string remains the human-readable
+detail.
+
+| Reason | Meaning | Typical response |
+| --- | --- | --- |
+| `needs-input` | An auto-approval task stopped because the agent asked a question. | Rerun with `approval: "manual"` if the question must be answered. |
+| `permission-unavailable` | An auto-approval task had no `allow_once` option. | Run manually, or adjust the workflow so the permission is available. |
+| `agent-error` | The agent reported an error or ended with an error stop reason. | Show `error` and inspect the conversation. |
+| `connection-lost` | The agent process or connection failed. | Retry the task. |
+| `unknown` | An error without a more specific known cause. | Show `error` and let the user decide. |
+
+`completed` and `cancelled` tasks do not include `failureReason`.
 
 ### Focus and cancel
 
@@ -335,19 +397,47 @@ Agent Bridge's own task UI and notices are not a task list. Callers that use
 When a task needs user action, Agent Bridge can show a persistent notice with
 the task title and a "タスクを開く" button. Clicking it calls `focus()`.
 
-`notify` controls this safety net only; it does not affect `subscribe()`.
+`notify` controls these waiting notices only; it does not affect `subscribe()`
+or terminal notices.
 
 | Value | Behavior |
 | --- | --- |
-| `always` | Show a notice whenever the task is waiting. |
-| `when-hidden` | Show a notice only when the task's chat is not the active view. Default. |
-| `none` | Never show an Agent Bridge notice. |
+| `always` | Show a waiting notice whenever the task is waiting. |
+| `when-hidden` | Show a waiting notice only when the task's chat is not the active view. Default. |
+| `none` | Never show a waiting notice. |
 
 Use `none` when the calling plugin already displays "waiting" in its own UI. Use
 `when-hidden` when the caller has no UI of its own, or only displays it while a
 note is open.
 
 If multiple tasks are waiting, each has its own notice.
+
+### Terminal notices
+
+`terminalNotify` controls a separate, time-limited notice for `completed` and
+`error` tasks. It defaults to `none`, so existing callers receive no new
+notices.
+
+| Value | Behavior |
+| --- | --- |
+| `always` | Show one terminal notice even when the task view is active. |
+| `when-hidden` | Show one terminal notice only when the task view is not active when the task ends. |
+| `none` | Never show a terminal notice. Default. |
+
+- `cancelled` tasks never produce a terminal notice.
+- Each task produces at most one terminal notice.
+- The notice includes the task title and terminal status.
+- An error notice also includes the failure reason label.
+
+```ts
+await api.runTask({
+  prompt: "...",
+  title: "議事録の生成",
+  presentation: "on-demand",
+  notify: "none",
+  terminalNotify: "when-hidden",
+});
+```
 
 ## Multiple tasks
 
@@ -367,7 +457,7 @@ for (const task of tasks) {
 
 ## Errors
 
-`runTask()` and `cancelTask()` reject with `AgentBridgeApiError`:
+`runTask()` and `cancelTask()` reject with `AgentBridgeApiError`. API error messages are always English, regardless of the Obsidian UI language.
 
 ```ts
 import { AgentBridgeApiError } from "./api/types";

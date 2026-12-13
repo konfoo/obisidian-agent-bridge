@@ -3,7 +3,7 @@ import type { SessionPage, SessionSummary } from "../acp/connection";
 import type { ElicitationFormRequest, ElicitationProperty, ElicitationResponse } from "../acp/connection";
 import { filterSessionsByQuery } from "./history-search";
 import { collectElicitationAnswers } from "./elicitation";
-import { strings } from "./strings";
+import { strings } from "../i18n";
 
 type FieldValue = string | number | boolean | string[];
 
@@ -63,7 +63,7 @@ export class ElicitationModal extends Modal {
     for (const name of properties) {
       const property = this.request.properties[name] as ElicitationProperty;
       const field = toField(name, property, this.request.required);
-      const setting = new Setting(contentEl).setName(field.label).setDesc(field.required ? "必須" : "");
+      const setting = new Setting(contentEl).setName(field.label).setDesc(field.required ? strings.modal.required : "");
       if (property.type === "boolean") {
         this.values.set(name, Boolean(property.default));
         setting.addToggle((toggle) => toggle.setValue(Boolean(property.default)).onChange((value) => this.values.set(name, value)));
@@ -83,7 +83,7 @@ export class ElicitationModal extends Modal {
           setting.settingEl.toggleClass("agent-bridge-elicitation-group", true);
         } else {
           setting.addDropdown((dropdown) => {
-            dropdown.addOption("", "選択してください");
+            dropdown.addOption("", strings.elicitation.selectPlaceholder);
             for (const option of options) dropdown.addOption(String(option.value), option.label);
             dropdown.setValue(String(property.default ?? "")).onChange((value) => this.values.set(name, value));
           });

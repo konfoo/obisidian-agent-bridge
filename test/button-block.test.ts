@@ -25,6 +25,12 @@ describe("agent-bridge button block", () => {
     });
   });
 
+  it("keeps prompt text verbatim", () => {
+    const prompt = "[[Note]] $openspec";
+    const result = parseButtonBlockConfig({ type: "button", text: "Run", prompt });
+    expect("config" in result && result.config.prompt).toBe(prompt);
+  });
+
   it("accepts a cwd workspace and config overrides", () => {
     const result = parseButtonBlockConfig({
       type: "button",
@@ -39,34 +45,34 @@ describe("agent-bridge button block", () => {
 
   it("rejects mode and collaboration_mode overrides", () => {
     expect(parseButtonBlockConfig({ type: "button", text: "x", prompt: "y", config: { mode: "agent" } })).toEqual({
-      error: "mode はタスクでは変更できません。",
+      error: { code: "configLocked", params: { key: "mode" } },
     });
     expect(parseButtonBlockConfig({ type: "button", text: "x", prompt: "y", config: { collaboration_mode: "plan" } })).toEqual({
-      error: "collaboration_mode はタスクでは変更できません。",
+      error: { code: "configLocked", params: { key: "collaboration_mode" } },
     });
     expect(parseButtonBlockConfig({ type: "button", text: "x", prompt: "y", config: { model: 1 } })).toEqual({
-      error: "config.model は文字列または true/false で指定してください。",
+      error: { code: "configValue", params: { key: "model" } },
     });
   });
 
   it("rejects auto approval in note buttons", () => {
     expect(parseButtonBlockConfig({ type: "button", text: "x", prompt: "y", approval: "auto" })).toEqual({
-      error: "approval はノート内ボタンでは指定できません。",
+      error: { code: "approval" },
     });
   });
 
   it("rejects missing required fields", () => {
-    expect(parseButtonBlockConfig({ type: "button", prompt: "x" })).toEqual({ error: "text にボタンの表示名を指定してください。" });
-    expect(parseButtonBlockConfig({ type: "button", text: "x" })).toEqual({ error: "prompt に実行する内容を指定してください。" });
-    expect(parseButtonBlockConfig({ type: "chat", text: "x", prompt: "y" })).toEqual({ error: "type: button を指定してください。" });
+    expect(parseButtonBlockConfig({ type: "button", prompt: "x" })).toEqual({ error: { code: "text" } });
+    expect(parseButtonBlockConfig({ type: "button", text: "x" })).toEqual({ error: { code: "prompt" } });
+    expect(parseButtonBlockConfig({ type: "chat", text: "x", prompt: "y" })).toEqual({ error: { code: "type" } });
   });
 
   it("rejects invalid workspace and context values", () => {
     expect(parseButtonBlockConfig({ type: "button", text: "x", prompt: "y", workspace: "other" })).toEqual({
-      error: "workspace は configured、vault、または { cwd: ... } を指定してください。",
+      error: { code: "workspace" },
     });
     expect(parseButtonBlockConfig({ type: "button", text: "x", prompt: "y", context: "active" })).toEqual({
-      error: "context は hosting だけ指定できます。",
+      error: { code: "context" },
     });
   });
 });

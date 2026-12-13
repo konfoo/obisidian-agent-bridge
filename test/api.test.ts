@@ -13,7 +13,7 @@ describe("public API request validation", () => {
   });
 
   it("requires a prompt", () => {
-    expect(validateTaskRequest({ prompt: "  " })).toBe("prompt に実行する内容を指定してください。");
+    expect(validateTaskRequest({ prompt: "  " })).toBe("Specify what to run in prompt.");
   });
 
   it("accepts presentation, notify, owner and approval", () => {
@@ -26,18 +26,25 @@ describe("public API request validation", () => {
     })).toBeUndefined();
   });
 
-  it("rejects invalid presentation, notify and approval values", () => {
-    expect(validateTaskRequest({ prompt: "x", presentation: "background" as never })).toBe("presentation は tab または on-demand を指定してください。");
-    expect(validateTaskRequest({ prompt: "x", notify: "silent" as never })).toBe("notify は always、when-hidden、none のいずれかを指定してください。");
-    expect(validateTaskRequest({ prompt: "x", approval: "always" as never })).toBe("approval は manual または auto を指定してください。");
+  it("rejects invalid presentation, notify, terminalNotify and approval values", () => {
+    expect(validateTaskRequest({ prompt: "x", presentation: "background" as never })).toBe("presentation must be tab or on-demand.");
+    expect(validateTaskRequest({ prompt: "x", notify: "silent" as never })).toBe("notify must be always, when-hidden, or none.");
+    expect(validateTaskRequest({ prompt: "x", terminalNotify: "silent" as never })).toBe("terminalNotify must be always, when-hidden, or none.");
+    expect(validateTaskRequest({ prompt: "x", approval: "always" as never })).toBe("approval must be manual or auto.");
+  });
+
+  it("accepts terminalNotify", () => {
+    expect(validateTaskRequest({ prompt: "x", terminalNotify: "always" })).toBeUndefined();
+    expect(validateTaskRequest({ prompt: "x", terminalNotify: "when-hidden" })).toBeUndefined();
+    expect(validateTaskRequest({ prompt: "x", terminalNotify: "none" })).toBeUndefined();
   });
 
   it("rejects mode and collaboration_mode overrides", () => {
-    expect(validateTaskRequest({ prompt: "x", config: { mode: "agent" } })).toBe("mode はタスクでは変更できません。");
-    expect(validateTaskRequest({ prompt: "x", config: { collaboration_mode: "plan" } })).toBe("collaboration_mode はタスクでは変更できません。");
+    expect(validateTaskRequest({ prompt: "x", config: { mode: "agent" } })).toBe("mode cannot be changed in a task.");
+    expect(validateTaskRequest({ prompt: "x", config: { collaboration_mode: "plan" } })).toBe("collaboration_mode cannot be changed in a task.");
   });
 
   it("rejects malformed config values", () => {
-    expect(validateTaskRequest({ prompt: "x", config: { model: 1 as never } })).toBe("config.model は文字列または true/false で指定してください。");
+    expect(validateTaskRequest({ prompt: "x", config: { model: 1 as never } })).toBe("config.model must be a string or true/false.");
   });
 });

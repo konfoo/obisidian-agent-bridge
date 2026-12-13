@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { adjustScrollForDockChange, estimateElicitationFieldHeight, packElicitationSteps } from "../src/ui/elicitation-layout";
+import {
+  adjustScrollForAnchorChange,
+  adjustScrollForDockChange,
+  estimateElicitationFieldHeight,
+  packElicitationSteps,
+  resolveTranscriptScroll,
+} from "../src/ui/elicitation-layout";
 
 describe("elicitation layout", () => {
   it("estimates taller rows for text and multi-select fields", () => {
@@ -41,5 +47,63 @@ describe("elicitation layout", () => {
       nextScrollHeight: 1000,
       nextClientHeight: 400,
     })).toBe(120);
+  });
+
+  it("follows the bottom even when the previous anchor was far away", () => {
+    expect(resolveTranscriptScroll({
+      followBottom: true,
+      scrollTop: 120,
+      previousScrollHeight: 1000,
+      previousClientHeight: 500,
+      nextScrollHeight: 1200,
+      nextClientHeight: 400,
+    })).toBe(800);
+  });
+
+  it("preserves the anchor when follow mode is off", () => {
+    expect(resolveTranscriptScroll({
+      followBottom: false,
+      scrollTop: 120,
+      previousScrollHeight: 1000,
+      previousClientHeight: 500,
+      nextScrollHeight: 1200,
+      nextClientHeight: 400,
+    })).toBe(120);
+  });
+
+  it("moves the scroll position when content above the anchor grows", () => {
+    expect(adjustScrollForAnchorChange({
+      scrollTop: 300,
+      previousAnchorTop: 100,
+      nextAnchorTop: 160,
+      maxScrollTop: 1000,
+    })).toBe(360);
+  });
+
+  it("keeps the scroll position when the anchor does not move", () => {
+    expect(adjustScrollForAnchorChange({
+      scrollTop: 300,
+      previousAnchorTop: 100,
+      nextAnchorTop: 100,
+      maxScrollTop: 1000,
+    })).toBe(300);
+  });
+
+  it("does not scroll above the start", () => {
+    expect(adjustScrollForAnchorChange({
+      scrollTop: 10,
+      previousAnchorTop: 200,
+      nextAnchorTop: 100,
+      maxScrollTop: 1000,
+    })).toBe(0);
+  });
+
+  it("does not scroll past the end", () => {
+    expect(adjustScrollForAnchorChange({
+      scrollTop: 500,
+      previousAnchorTop: 100,
+      nextAnchorTop: 400,
+      maxScrollTop: 600,
+    })).toBe(600);
   });
 });

@@ -124,7 +124,7 @@ describe("session history", () => {
       expect(await controller.restoreSession("missing")).toBe(false);
       expect(controller.current.session?.sessionId).toBe("s1");
       expect(messages(controller.current)).toEqual(["user_message:hello", "agent_message:OK"]);
-      expect(controller.current.detail).toContain("読み込めませんでした");
+      expect(controller.current.detail).toContain("Could not load history");
     } finally {
       controller.dispose();
     }

@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { AgentConnection, type AgentHandlers } from "../src/acp/connection";
 import { ChatController } from "../src/chat/controller";
+import { textOf } from "../src/session/state";
 import { AgentTask, TASK_LOCKED_CONFIG, type TaskSnapshot } from "../src/tasks/task";
 
 const FAKE_AGENT = join(fileURLToPath(new URL(".", import.meta.url)), "fixtures", "fake-agent.mjs");
@@ -38,7 +39,125 @@ describe("task lifecycle", () => {
       await task.start();
       const result = await task.result;
       expect(result.status).toBe("completed");
+      expect(result.failureReason).toBeUndefined();
+      expect(task.state.failureReason).toBeUndefined();
       expect(task.state.sessionId).toBeDefined();
+    } finally {
+      chat.dispose();
+    }
+  });
+
+  it("sends API prompts verbatim and attaches no notes", async () => {
+    const chat = controller();
+    try {
+      const prompt = "probe-resources [[Note]] $openspec";
+      const task = new AgentTask("verbatim", {
+        prompt,
+        presentation: "on-demand",
+      }, chat);
+      await task.start();
+      const result = await task.result;
+      expect(result.status).toBe("completed");
+      expect(result.text).toBe(`resources:0;text:${prompt}`);
+      const user = chat.current.session?.entities.find(
+        (entity) => entity.kind === "message" && entity.type === "user_message",
+      );
+      if (user?.kind === "message") expect(textOf(user.content)).toBe(prompt);
+    } finally {
+      chat.dispose();
+    }
+  });
+
+  it("attaches only the hosting note and keeps the prompt verbatim", async () => {
+    const chat = controller();
+    try {
+      const prompt = "probe-resources [[Other]] $openspec";
+      const task = new AgentTask("hosting", {
+        prompt,
+        presentation: "on-demand",
+        context: { path: "Project.md", text: "Hosting body" },
+      }, chat);
+      await task.start();
+      const result = await task.result;
+      expect(result.status).toBe("completed");
+      expect(result.text).toBe(`resources:1;text:${prompt}`);
+      const user = chat.current.session?.entities.find(
+        (entity) => entity.kind === "message" && entity.type === "user_message",
+      );
+      if (user?.kind === "message") expect(textOf(user.content)).toBe(prompt);
+    } finally {
+      chat.dispose();
+    }
+  });
+
+  it("does not expose ACP plan updates as task progress", async () => {
+    const chat = controller();
+    try {
+      const task = new AgentTask("plan", {
+        prompt: "probe-plan",
+        presentation: "on-demand",
+      }, chat);
+      const states: TaskSnapshot[] = [];
+      task.subscribe((state) => states.push(state));
+      await task.start();
+      const result = await task.result;
+      expect(result.status).toBe("completed");
+      expect(result.text).toBe("probe-plan:done");
+      expect(states.some((state) => state.currentTool?.title === "probe tool")).toBe(true);
+      expect(states.every((state) => !("plan" in state))).toBe(true);
+      expect("plan" in result).toBe(false);
+    } finally {
+      chat.dispose();
+    }
+  });
+
+  it("reports a lost connection with its failure reason", async () => {
+    const chat = controller();
+    try {
+      const task = new AgentTask("connection-lost", {
+        prompt: "crash",
+        presentation: "on-demand",
+      }, chat);
+      void task.start();
+      const result = await task.result;
+      expect(result.status).toBe("error");
+      expect(result.failureReason).toBe("connection-lost");
+      expect(task.state.failureReason).toBe("connection-lost");
+    } finally {
+      chat.dispose();
+    }
+  });
+
+  it("reports an unknown failure reason for an unavailable config", async () => {
+    const chat = controller();
+    try {
+      const task = new AgentTask("unknown-error", {
+        prompt: "hello",
+        presentation: "on-demand",
+        config: { "not-a-config": "x" },
+      }, chat);
+      await task.start();
+      const result = await task.result;
+      expect(result.status).toBe("error");
+      expect(result.failureReason).toBe("unknown");
+      expect(task.state.failureReason).toBe("unknown");
+    } finally {
+      chat.dispose();
+    }
+  });
+
+  it("reports an agent error with its failure reason", async () => {
+    const chat = controller();
+    try {
+      const task = new AgentTask("agent-error", {
+        prompt: "probe-agent-error",
+        presentation: "on-demand",
+      }, chat);
+      await task.start();
+      const result = await task.result;
+      expect(result.status).toBe("error");
+      expect(result.failureReason).toBe("agent-error");
+      expect(task.state.failureReason).toBe("agent-error");
     } finally {
       chat.dispose();
     }
@@ -119,6 +238,8 @@ describe("task lifecycle", () => {
       await task.cancel();
       const result = await task.result;
       expect(result.status).toBe("cancelled");
+      expect(result.failureReason).toBeUndefined();
+      expect(task.state.failureReason).toBeUndefined();
       expect(states.some((state) => state.status === "waiting")).toBe(true);
       expect(states[states.length - 1]?.pending).toBeUndefined();
     } finally {

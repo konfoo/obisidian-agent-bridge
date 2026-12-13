@@ -21,6 +21,8 @@ const CAPABILITIES: AgentBridgeApiCapabilities = {
   multipleTasks: true,
   onDemandTasks: true,
   autoApproval: true,
+  failureReasons: true,
+  terminalNotifications: true,
 };
 
 /** The versioned public API exposed by the Agent Bridge plugin instance. */
@@ -41,6 +43,7 @@ export class AgentBridgeApiHost implements AgentBridgeApi {
         ...(request.owner !== undefined ? { owner: request.owner.trim() } : {}),
         ...(request.presentation !== undefined ? { presentation: request.presentation } : {}),
         ...(request.notify !== undefined ? { notify: request.notify } : {}),
+        ...(request.terminalNotify !== undefined ? { terminalNotify: request.terminalNotify } : {}),
         ...(request.approval !== undefined ? { approval: request.approval } : {}),
         ...(request.workspace !== undefined ? { workspace: request.workspace } : {}),
         ...(request.config !== undefined ? { config: request.config } : {}),
@@ -64,13 +67,13 @@ export class AgentBridgeApiHost implements AgentBridgeApi {
 
   async cancelTask(taskId: string): Promise<void> {
     const task = this.plugin.tasks.get(taskId);
-    if (!task) throw new AgentBridgeApiError("invalid-request", `タスク ${taskId} はありません。`);
+    if (!task) throw new AgentBridgeApiError("invalid-request", `Task ${taskId} does not exist.`);
     await task.cancel();
   }
 
   async cancelTasksByOwner(owner: string): Promise<void> {
     if (typeof owner !== "string" || owner.trim().length === 0) {
-      throw new AgentBridgeApiError("invalid-request", "owner は空でない文字列で指定してください。");
+      throw new AgentBridgeApiError("invalid-request", "owner must be a non-empty string.");
     }
     await this.plugin.cancelTasksByOwner(owner);
   }
@@ -127,6 +130,7 @@ function mapState(state: TaskSnapshot): AgentBridgeTaskState {
     ...(state.currentTool !== undefined ? { currentTool: state.currentTool } : {}),
     ...(state.pending !== undefined ? { pending: state.pending } : {}),
     ...(state.autoApprovedCount !== undefined ? { autoApprovedCount: state.autoApprovedCount } : {}),
+    ...(state.failureReason !== undefined ? { failureReason: state.failureReason } : {}),
     ...(state.error !== undefined ? { error: state.error } : {}),
   };
 }
@@ -138,6 +142,7 @@ function mapResult(result: TaskResult, metadata?: Record<string, unknown>): Agen
     ...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
     ...(result.stopReason !== undefined ? { stopReason: result.stopReason } : {}),
     text: result.text,
+    ...(result.failureReason !== undefined ? { failureReason: result.failureReason } : {}),
     ...(result.error !== undefined ? { error: result.error } : {}),
     ...(result.autoApproved !== undefined ? { autoApproved: result.autoApproved } : {}),
     ...(result.config !== undefined ? { config: result.config } : {}),

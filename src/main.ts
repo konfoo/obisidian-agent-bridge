@@ -5,6 +5,7 @@ import {
   Notice,
   Plugin,
   TFile,
+  getLanguage,
   moment,
   parseYaml,
   type App,
@@ -23,8 +24,10 @@ import { expandHome } from "./acp/command";
 import { AgentBridgeApiHost } from "./api/host";
 import type { AgentBridgeApi } from "./api/types";
 import { parseButtonBlockConfig } from "./button-block";
+import { formatButtonBlockError } from "./ui/button-block-text";
 import { ChatController } from "./chat/controller";
-import { AgentTask, TASK_LOCKED_CONFIG, type TaskRequest, type TaskSnapshot } from "./tasks/task";
+import { AgentTask, autoApprovalFailureReason, TASK_LOCKED_CONFIG, type TaskRequest, type TaskSnapshot } from "./tasks/task";
+import { TerminalNoticeGate } from "./tasks/terminal-notice";
 import { runSelfTest } from "./dev/self-test";
 import { DiagnosticLog } from "./log/diagnostic-log";
 import {
@@ -34,13 +37,13 @@ import {
   type AgentBridgeSettings,
 } from "./settings";
 import { parseKeyValue, parseLines } from "./settings-parsers";
-import { textOf, type SessionState, type SessionUsage } from "./session/state";
+import { type SessionState, type SessionUsage } from "./session/state";
 import { type MomentLike, resolveExportDestination } from "./export-template";
 import { sessionToMarkdown, type TranscriptMeta } from "./ui/transcript";
 import { noteLinkPath, replaceWikiLinks } from "./wiki/links";
 import { AgentBridgeChatView, VIEW_TYPE_AGENT_BRIDGE } from "./ui/chat-view";
 import { TaskButtonModal } from "./ui/task-button-modal";
-import { strings } from "./ui/strings";
+import { resolveLanguage, setLanguage, strings } from "./i18n";
 
 /** The title used by `{{session}}`; falls back to the first user message. */
 function exportSessionName(state: SessionState): string {
@@ -49,7 +52,13 @@ function exportSessionName(state: SessionState): string {
   const firstUser = state.entities.find(
     (entity) => entity.kind === "message" && entity.type === "user_message",
   );
-  const text = firstUser && firstUser.kind === "message" ? textOf(firstUser.content).trim() : "";
+  const text = firstUser && firstUser.kind === "message"
+    ? firstUser.content
+      .filter((block) => typeof block.text === "string")
+      .map((block) => block.text ?? "")
+      .join("")
+      .trim()
+    : "";
   return text.slice(0, 60) || state.sessionId;
 }
 
@@ -84,6 +93,7 @@ export default class AgentBridgePlugin extends Plugin {
   private readonly pendingTaskLeaves = new WeakMap<WorkspaceLeaf, string>();
   private readonly taskNotices = new Map<string, Notice>();
   private readonly taskNoticeSignatures = new Map<string, string>();
+  private readonly terminalNotices = new TerminalNoticeGate();
 
   private readonly controllers = new Set<ChatController>();
   private ownerWatchTimer?: number;
@@ -98,6 +108,7 @@ export default class AgentBridgePlugin extends Plugin {
   }
 
   override async onload(): Promise<void> {
+    setLanguage(resolveLanguage(getLanguage()));
     await this.loadSettings();
     if (this.settings.diagnosticLog) await this.openDiagnostics();
 
@@ -112,7 +123,7 @@ export default class AgentBridgePlugin extends Plugin {
     this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.syncTaskNotices()));
 
     this.addRibbonIcon("messages-square", strings.viewTitle, () => void this.activateView());
-    this.addCommand({ id: "open-chat", name: "チャットを開く", callback: () => void this.activateView() });
+    this.addCommand({ id: "open-chat", name: strings.commands.openChat, callback: () => void this.activateView() });
     this.addCommand({
       id: "insert-task-button",
       name: strings.taskButton.command,
@@ -134,28 +145,28 @@ export default class AgentBridgePlugin extends Plugin {
     });
     this.addCommand({
       id: "new-session",
-      name: "新しい会話を開始",
+      name: strings.commands.newSession,
       checkCallback: (checking) => this.withActiveView(checking, (view) => void view.newSession()),
     });
     this.addCommand({
       id: "history",
-      name: "会話の履歴",
+      name: strings.commands.history,
       checkCallback: (checking) => this.withActiveView(checking, (view) => void view.openHistory()),
     });
     this.addCommand({
       id: "export-transcript",
-      name: "会話を Markdown に書き出す",
+      name: strings.commands.export,
       checkCallback: (checking) => this.withActiveView(checking, (view) => void view.exportTranscript()),
     });
     this.addCommand({
       id: "reconnect",
-      name: "再接続",
+      name: strings.commands.reconnect,
       checkCallback: (checking) =>
         this.withActiveView(checking, (view) => void view.reconnect()),
     });
     this.addCommand({
       id: "stop",
-      name: "現在の処理を停止",
+      name: strings.commands.stop,
       checkCallback: (checking) => this.withActiveView(checking, (view) => void view.cancel()),
     });
     this.addSettingTab(new AgentBridgeSettingTab(this.app, this));
@@ -170,6 +181,7 @@ export default class AgentBridgePlugin extends Plugin {
     for (const notice of this.taskNotices.values()) notice.hide();
     this.taskNotices.clear();
     this.taskNoticeSignatures.clear();
+    this.terminalNotices.clear();
     for (const controller of this.controllers) controller.dispose();
     this.controllers.clear();
     this.blockTasks.clear();
@@ -277,8 +289,8 @@ export default class AgentBridgePlugin extends Plugin {
       autoApprovePermissions: request.approval === "auto",
       stopOnElicitation: request.approval === "auto",
       onPermissionAutoApproved: (permission, option) => task?.recordAutoApproved(permission, option),
-      onAutoApprovalBlocked: (_reason, detail) => {
-        void task?.failAndStop(detail);
+      onAutoApprovalBlocked: (reason, detail) => {
+        void task?.failAndStop(detail, autoApprovalFailureReason(reason));
       },
     });
     task = new AgentTask(id, request, controller, (taskId) => this.openTaskView(taskId));
@@ -400,7 +412,7 @@ export default class AgentBridgePlugin extends Plugin {
     if (workspace === "vault") {
       const adapter = this.app.vault.adapter;
       if (adapter instanceof FileSystemAdapter) return adapter.getBasePath();
-      throw new Error("Vault の絶対パスを取得できません。");
+      throw new Error(strings.notices.vaultPath);
     }
     const cwd = resolve(expandHome(workspace.cwd.trim()));
     mkdirSync(cwd, { recursive: true });
@@ -416,12 +428,12 @@ export default class AgentBridgePlugin extends Plugin {
     try {
       parsed = parseYaml(source);
     } catch (error) {
-      this.renderButtonBlockError(el, `YAML を解析できません: ${String(error)}`);
+      this.renderButtonBlockError(el, strings.notices.yamlParse(String(error)));
       return;
     }
     const result = parseButtonBlockConfig(parsed);
     if ("error" in result) {
-      this.renderButtonBlockError(el, result.error);
+      this.renderButtonBlockError(el, formatButtonBlockError(result.error));
       return;
     }
     const config = result.config;
@@ -555,60 +567,70 @@ export default class AgentBridgePlugin extends Plugin {
     const existing = this.taskNotices.get(task.id);
     const notify = task.request.notify ?? "when-hidden";
     if (
-      notify === "none"
-      || state.status !== "waiting"
-      || (notify !== "always" && task.isActive())
+      state.status === "waiting"
+      && notify !== "none"
+      && (notify === "always" || !task.isActive())
     ) {
+      const signature = [
+        state.pending?.kind ?? "",
+        state.pending?.title ?? "",
+        state.pending?.message ?? "",
+      ].join("\u0000");
+      if (
+        existing
+        && existing.containerEl.isConnected
+        && this.taskNoticeSignatures.get(task.id) === signature
+      ) {
+        return;
+      }
       existing?.hide();
       this.taskNotices.delete(task.id);
-      this.taskNoticeSignatures.delete(task.id);
+
+      const content = document.createElement("div");
+      content.addClass("agent-bridge-task-notice");
+      content.createDiv({
+        cls: "agent-bridge-task-notice-title",
+        text: `${task.request.title ?? strings.buttonBlock.taskFallback}: ${strings.buttonBlock.actionRequired}`,
+      });
+      if (state.pending?.title) {
+        content.createDiv({ cls: "agent-bridge-task-notice-message", text: state.pending.title });
+      }
+      if (state.pending?.message) {
+        content.createDiv({ cls: "agent-bridge-task-notice-message", text: state.pending.message });
+      }
+      let notice: Notice;
+      const open = content.createEl("button", {
+        cls: "agent-bridge-task-notice-button",
+        text: strings.buttonBlock.openTask,
+      });
+      open.addEventListener("click", () => {
+        notice.hide();
+        this.taskNotices.delete(task.id);
+        this.taskNoticeSignatures.delete(task.id);
+        if (task.state.status === "waiting") void task.focus();
+      });
+
+      const fragment = document.createDocumentFragment();
+      fragment.append(content);
+      notice = new Notice(fragment, 0);
+      this.taskNotices.set(task.id, notice);
+      this.taskNoticeSignatures.set(task.id, signature);
       return;
     }
 
-    const signature = [
-      state.pending?.kind ?? "",
-      state.pending?.title ?? "",
-      state.pending?.message ?? "",
-    ].join("\u0000");
-    if (
-      existing
-      && existing.containerEl.isConnected
-      && this.taskNoticeSignatures.get(task.id) === signature
-    ) {
-      return;
-    }
     existing?.hide();
     this.taskNotices.delete(task.id);
+    this.taskNoticeSignatures.delete(task.id);
 
-    const content = document.createElement("div");
-    content.addClass("agent-bridge-task-notice");
-    content.createDiv({
-      cls: "agent-bridge-task-notice-title",
-      text: `${task.request.title ?? strings.buttonBlock.taskFallback}: ${strings.buttonBlock.actionRequired}`,
+    const terminal = this.terminalNotices.take({
+      taskId: task.id,
+      title: task.request.title,
+      status: state.status,
+      failureReason: state.failureReason,
+      terminalNotify: task.request.terminalNotify,
+      isActive: task.isActive(),
     });
-    if (state.pending?.title) {
-      content.createDiv({ cls: "agent-bridge-task-notice-message", text: state.pending.title });
-    }
-    if (state.pending?.message) {
-      content.createDiv({ cls: "agent-bridge-task-notice-message", text: state.pending.message });
-    }
-    let notice: Notice;
-    const open = content.createEl("button", {
-      cls: "agent-bridge-task-notice-button",
-      text: strings.buttonBlock.openTask,
-    });
-    open.addEventListener("click", () => {
-      notice.hide();
-      this.taskNotices.delete(task.id);
-      this.taskNoticeSignatures.delete(task.id);
-      if (task.state.status === "waiting") void task.focus();
-    });
-
-    const fragment = document.createDocumentFragment();
-    fragment.append(content);
-    notice = new Notice(fragment, 0);
-    this.taskNotices.set(task.id, notice);
-    this.taskNoticeSignatures.set(task.id, signature);
+    if (terminal) new Notice(terminal.text, 8_000);
   }
 
   /** Absolute path of this plugin's data folder. `manifest.dir` is relative to the vault. */

@@ -100,7 +100,7 @@ describe("reconnecting to an agent", () => {
       expect(restored.session?.sessionId).toBeTruthy();
       expect(restored.previousSessions).toHaveLength(1);
       expect(restored.previousSessions[0]?.entities.length).toBeGreaterThan(0);
-      expect(restored.detail).toContain("新しい会話");
+      expect(restored.detail).toContain("Started a new conversation");
       expect(restored.inputs[0]?.state).toBe("failed");
     } finally {
       controller.dispose();

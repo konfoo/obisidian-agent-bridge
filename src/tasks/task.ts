@@ -6,8 +6,21 @@ import {
   type PermissionRequest,
 } from "../acp/connection";
 import { textOf, type ContentBlock, type SessionState } from "../session/state";
+import { strings } from "../i18n";
 
 export type TaskStatus = "starting" | "running" | "waiting" | "completed" | "cancelled" | "error";
+export type TaskFailureReason =
+  | "needs-input"
+  | "permission-unavailable"
+  | "agent-error"
+  | "connection-lost"
+  | "unknown";
+
+export function autoApprovalFailureReason(
+  reason: "permission" | "elicitation",
+): TaskFailureReason {
+  return reason === "elicitation" ? "needs-input" : "permission-unavailable";
+}
 
 export type TaskPresentation = "tab" | "on-demand";
 export type TaskNotifyMode = "always" | "when-hidden" | "none";
@@ -19,6 +32,7 @@ export interface TaskRequest {
   owner?: string;
   presentation?: TaskPresentation;
   notify?: TaskNotifyMode;
+  terminalNotify?: TaskNotifyMode;
   approval?: TaskApproval;
   workspace?: "configured" | "vault" | { cwd: string };
   /** The note hosting the button, captured when the task is requested. */
@@ -71,6 +85,7 @@ export interface TaskSnapshot {
   currentTool?: TaskToolState;
   pending?: TaskPendingAction;
   autoApprovedCount?: number;
+  failureReason?: TaskFailureReason;
   error?: string;
 }
 
@@ -80,6 +95,7 @@ export interface TaskResult {
   sessionId?: string;
   stopReason?: string;
   text: string;
+  failureReason?: TaskFailureReason;
   error?: string;
   autoApproved?: AutoApprovedPermission[];
   config?: {
@@ -183,10 +199,10 @@ export class AgentTask {
       // Set this before sending: a very fast turn can finish before the send
       // promise resolves, and the idle snapshot must still be recognized.
       this.sent = true;
-      await this.controller.send(prompt, blocks, { label: this.request.title ?? "Agent Bridge task" });
+      await this.controller.send(prompt, blocks, { label: this.request.title ?? strings.controller.taskLabel });
       if (!this.finished && this.snapshot.status === "starting") this.update({ status: "running" });
     } catch (error) {
-      this.finish("error", describeError(error));
+      this.finish("error", describeError(error), "connection-lost");
     }
   }
 
@@ -213,7 +229,7 @@ export class AgentTask {
     try {
       await this.controller.cancel();
     } catch (error) {
-      this.finish("error", describeError(error));
+      this.finish("error", describeError(error), "connection-lost");
     } finally {
       // An explicit cancel ends the task even if the agent does not report an
       // idle state. Without a view there is nobody left to use the session.
@@ -225,11 +241,11 @@ export class AgentTask {
   /** Called by the view when the user closes the task tab. */
   viewClosed(): void {
     if (this.finished) return;
-    this.finish("cancelled", "チャット画面が閉じられました。");
+    this.finish("cancelled", "The chat view was closed.");
   }
 
-  fail(error: string): void {
-    this.finish("error", error);
+  fail(error: string, failureReason: TaskFailureReason = "unknown"): void {
+    this.finish("error", error, failureReason);
   }
 
   /** Records a permission that was approved without a user prompt. */
@@ -246,9 +262,9 @@ export class AgentTask {
   }
 
   /** Ends an auto-approval task with an error and stops the agent turn. */
-  async failAndStop(error: string): Promise<void> {
+  async failAndStop(error: string, failureReason: TaskFailureReason = "unknown"): Promise<void> {
     if (this.finished) return;
-    this.finish("error", error);
+    this.finish("error", error, failureReason);
     try {
       await this.controller.cancel();
     } catch {
@@ -265,28 +281,28 @@ export class AgentTask {
       const option = options.find((candidate) => candidate.configId === configId);
       if (!option) {
         this.configIgnored.push(configId);
-        return `設定 ${configId} は利用できません。`;
+        return `Configuration ${configId} is not available.`;
       }
       if (isTaskLockedConfig(option)) {
-        return `設定 ${configId} はタスクでは変更できません。`;
+        return `Configuration ${configId} cannot be changed in a task.`;
       }
 
       let value: string | boolean;
       if (option.type === "boolean") {
         if (typeof raw === "boolean") value = raw;
         else if (raw === "true" || raw === "false") value = raw === "true";
-        else return `設定 ${configId} の値が正しくありません。`;
+        else return `The value for configuration ${configId} is invalid.`;
       } else if (option.type === "select") {
-        if (typeof raw !== "string") return `設定 ${configId} の値が正しくありません。`;
+        if (typeof raw !== "string") return `The value for configuration ${configId} is invalid.`;
         value = raw;
       } else {
-        return `設定 ${configId} は変更できません。`;
+        return `Configuration ${configId} cannot be changed.`;
       }
 
       const result = await this.controller.setConfigOption(configId, value);
       if (!result.ok) {
         this.configIgnored.push(configId);
-        return result.error ?? `設定 ${configId} を変更できませんでした。`;
+        return `Could not change configuration ${configId}.`;
       }
       this.configApplied[configId] = raw;
     }
@@ -295,6 +311,10 @@ export class AgentTask {
 
   private onSnapshot(snapshot: ChatSnapshot): void {
     if (this.finished) return;
+    if (snapshot.phase === "error" && (!snapshot.autoReconnectEnabled || snapshot.autoReconnectExhausted)) {
+      this.finish("error", snapshot.detail, "connection-lost");
+      return;
+    }
     const pending: TaskPendingAction | undefined = snapshot.permission
       ? {
         kind: "permission",
@@ -344,14 +364,11 @@ export class AgentTask {
       const status = this.cancelRequested
         ? "cancelled"
         : stopReason === "cancelled" ? "cancelled" : stopReason === "error" ? "error" : "completed";
-      this.finish(status, snapshot.session.error?.message);
+      this.finish(status, snapshot.session.error?.message, status === "error" ? "agent-error" : undefined);
       return;
     }
     if (this.snapshot.currentTool && JSON.stringify(this.snapshot.currentTool) !== JSON.stringify(currentTool)) {
       this.update({ currentTool });
-    }
-    if (snapshot.phase === "error" && this.snapshot.status !== "error") {
-      this.finish("error", snapshot.detail);
     }
   }
 
@@ -360,18 +377,20 @@ export class AgentTask {
     for (const listener of this.listeners) listener(this.snapshot);
   }
 
-  private finish(status: TaskResult["status"], error?: string): void {
+  private finish(status: TaskResult["status"], error?: string, failureReason?: TaskFailureReason): void {
     if (this.finished) return;
     this.finished = true;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     const session = this.controller.current.session;
+    const reason = status === "error" ? failureReason ?? "unknown" : undefined;
     const result: TaskResult = {
       id: this.id,
       status,
       ...(session ? { sessionId: session.sessionId } : {}),
       ...(session?.stopReason ? { stopReason: session.stopReason } : {}),
       text: finalAssistantText(session),
+      ...(reason ? { failureReason: reason } : {}),
       ...(error ? { error } : {}),
       ...(this.autoApproved.length ? { autoApproved: [...this.autoApproved] } : {}),
       ...(this.request.config
@@ -389,6 +408,7 @@ export class AgentTask {
       pending: undefined,
       currentTool: undefined,
       ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+      ...(reason ? { failureReason: reason } : {}),
       ...(error ? { error } : {}),
     });
     this.resolveResult(result);

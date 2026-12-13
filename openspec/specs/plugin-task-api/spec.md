@@ -8,11 +8,11 @@ Defines the public API that other plugins use to start and manage agent tasks, i
 
 ### Requirement: The API exposes a version and capabilities
 
-The plugin SHALL expose a versioned API with capability flags for tasks, progress, permissions, workspace override, task config, multiple tasks, on-demand tasks, and auto approval.
+The plugin SHALL expose a versioned API with capability flags for tasks, progress, permissions, workspace override, task config, multiple tasks, on-demand tasks, auto approval, failure reasons, and terminal notifications.
 
 #### Scenario: A caller checks the API
 - **WHEN** a caller reads the API version and capabilities
-- **THEN** it sees version `1` and the supported capability flags
+- **THEN** it sees version `1` and the supported capability flags, including `failureReasons: true` and `terminalNotifications: true`
 
 ### Requirement: Task requests are validated before starting
 
@@ -28,11 +28,11 @@ The plugin SHALL expose a versioned API with capability flags for tasks, progres
 
 ### Requirement: Task requests have stable fields and defaults
 
-A task request SHALL support `title`, `owner`, `presentation`, `notify`, `approval`, `workspace`, `config`, and `metadata`. `presentation` SHALL default to `tab`, `notify` to `when-hidden`, and `approval` to `manual`.
+A task request SHALL support `title`, `owner`, `presentation`, `notify`, `terminalNotify`, `approval`, `workspace`, `config`, and `metadata`. `presentation` SHALL default to `tab`, `notify` to `when-hidden`, `terminalNotify` to `none`, and `approval` to `manual`.
 
 #### Scenario: The caller omits optional fields
 - **WHEN** a caller starts a task with only a prompt
-- **THEN** the task opens a tab, uses `when-hidden` notices, and waits for permissions
+- **THEN** the task opens a tab, uses `when-hidden` waiting notices, shows no terminal notice, and waits for permissions
 
 ### Requirement: Task handles are stable per task
 
@@ -116,7 +116,7 @@ A `tab` task SHALL open a chat tab and closing that tab SHALL cancel the task. A
 
 ### Requirement: Task notifications are configurable
 
-The API SHALL support `notify: "always"`, `"when-hidden"`, and `"none"`. Notices SHALL be shown only while a task is waiting, and `none` SHALL suppress them.
+The API SHALL support `notify: "always"`, `"when-hidden"`, and `"none"` for waiting notices. Waiting notices SHALL be shown only while a task is waiting, and `none` SHALL suppress them. Terminal notices SHALL be controlled separately by `terminalNotify`.
 
 #### Scenario: Waiting notices are hidden
 - **WHEN** a waiting task uses `notify: "none"`
@@ -125,3 +125,92 @@ The API SHALL support `notify: "always"`, `"when-hidden"`, and `"none"`. Notices
 #### Scenario: Waiting notices show only when hidden
 - **WHEN** a waiting task uses `notify: "when-hidden"` and its view is active
 - **THEN** Agent Bridge does not show a waiting notice
+
+### Requirement: Task prompts are passed through unchanged
+
+`runTask()` SHALL send the request's `prompt` to the agent as text without expanding wiki links, `$skill` tokens, or other prompt syntax. Skill selection SHALL be the agent's responsibility; for Codex, `$skill-name` in the prompt is the supported convention. An API task SHALL NOT attach note resources from its prompt.
+
+#### Scenario: The prompt contains a wiki link
+
+- **WHEN** a caller starts a task whose prompt contains `[[Note]]`
+- **THEN** the text is sent unchanged and no note resource is attached
+
+#### Scenario: The prompt contains a skill token
+
+- **WHEN** a caller starts a task whose prompt contains `$openspec`
+- **THEN** the token is sent unchanged and the agent decides whether to use that skill
+
+### Requirement: Task progress excludes agent plans
+
+Public task state SHALL report progress through `status`, `currentTool`, and `pending`. ACP plan updates SHALL NOT add plan entries or plan-derived progress to task state or results. Callers that need step-level progress SHALL track it in their own data.
+
+#### Scenario: The agent reports a plan
+
+- **WHEN** the agent sends an ACP plan update during a task
+- **THEN** the task state remains limited to status, current tool, and pending action, with no plan entries exposed
+
+#### Scenario: The task completes
+
+- **WHEN** a task ends after the agent reported a plan
+- **THEN** the result contains the terminal outcome and final assistant text without plan-derived progress
+
+### Requirement: Task failures expose a stable reason
+
+Task state and results SHALL expose an optional `failureReason` when the terminal status is `error`. The value SHALL be one of `needs-input`, `permission-unavailable`, `agent-error`, `connection-lost`, or `unknown`. State and result SHALL carry the same reason. Completed and cancelled tasks SHALL NOT carry a failure reason.
+
+#### Scenario: A task ends with an error
+
+- **WHEN** a task ends with `status: "error"`
+- **THEN** its state and result include a `failureReason` from the documented set
+
+#### Scenario: A task completes
+
+- **WHEN** a task ends with `status: "completed"`
+- **THEN** its state and result do not include `failureReason`
+
+#### Scenario: A task is cancelled
+
+- **WHEN** a task ends with `status: "cancelled"`
+- **THEN** its state and result do not include `failureReason`
+
+### Requirement: Terminal notices are opt-in
+
+The API SHALL show a terminal notice for `completed` or `error` tasks only when `terminalNotify` is `always`, or when it is `when-hidden` and the task view is not active at the terminal transition. `none` SHALL suppress terminal notices. Cancelled tasks SHALL never produce one. Each task SHALL produce at most one terminal notice. The notice SHALL be time-limited and include the task title and terminal status.
+
+#### Scenario: A completed task uses always
+- **WHEN** a task completes with `terminalNotify: "always"`
+- **THEN** Agent Bridge shows one terminal notice even when the task view is active
+
+#### Scenario: An error task is hidden
+- **WHEN** a task ends with `error` and `terminalNotify: "when-hidden"` while its view is not active
+- **THEN** Agent Bridge shows one terminal notice including the failure reason
+
+#### Scenario: A terminal task is visible
+- **WHEN** a task ends with `terminalNotify: "when-hidden"` while its view is active
+- **THEN** Agent Bridge does not show a terminal notice
+
+#### Scenario: Terminal notices are disabled
+- **WHEN** a task ends with `terminalNotify: "none"`
+- **THEN** Agent Bridge does not show a terminal notice
+
+#### Scenario: A task is cancelled
+- **WHEN** a task ends as `cancelled` with `terminalNotify: "always"`
+- **THEN** Agent Bridge does not show a terminal notice
+
+#### Scenario: A terminal task is observed again
+- **WHEN** the terminal task is re-rendered or the active note changes
+- **THEN** Agent Bridge does not show a second terminal notice for that task
+
+### Requirement: Plugin API errors are English
+
+Errors returned through the plugin API SHALL be English regardless of the interface language. This includes `AgentBridgeApiError` messages, task request validation, and task configuration errors.
+
+#### Scenario: An English interface rejects a request
+
+- **WHEN** an English interface rejects an invalid task request
+- **THEN** the API error is English
+
+#### Scenario: A Japanese interface rejects a request
+
+- **WHEN** a Japanese interface rejects an invalid task request
+- **THEN** the API error is still English

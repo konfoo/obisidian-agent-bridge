@@ -4,6 +4,12 @@ export type AgentBridgeTaskConfigValue = string | boolean;
 export type AgentBridgeTaskPresentation = "tab" | "on-demand";
 export type AgentBridgeTaskNotifyMode = "always" | "when-hidden" | "none";
 export type AgentBridgeTaskApproval = "manual" | "auto";
+export type AgentBridgeTaskFailureReason =
+  | "needs-input"
+  | "permission-unavailable"
+  | "agent-error"
+  | "connection-lost"
+  | "unknown";
 
 export interface AgentBridgeTaskRequest {
   /** The instruction for the agent. Required and non-empty. */
@@ -16,6 +22,8 @@ export interface AgentBridgeTaskRequest {
   presentation?: AgentBridgeTaskPresentation;
   /** Controls Agent Bridge's waiting notices. Default: when-hidden. */
   notify?: AgentBridgeTaskNotifyMode;
+  /** Controls completion and failure notices. Default: none. */
+  terminalNotify?: AgentBridgeTaskNotifyMode;
   /**
    * manual (default) waits for permission prompts. auto selects allow_once
    * permission options without prompting. API only.
@@ -73,6 +81,7 @@ export interface AgentBridgeTaskState {
   currentTool?: AgentBridgeTaskToolState;
   pending?: AgentBridgeTaskPendingAction;
   autoApprovedCount?: number;
+  failureReason?: AgentBridgeTaskFailureReason;
   error?: string;
 }
 
@@ -89,6 +98,7 @@ export interface AgentBridgeTaskResult {
   stopReason?: string;
   /** The last assistant message. */
   text: string;
+  failureReason?: AgentBridgeTaskFailureReason;
   error?: string;
   autoApproved?: AgentBridgeAutoApprovedPermission[];
   config?: AgentBridgeTaskConfigResult;
@@ -115,6 +125,8 @@ export interface AgentBridgeApiCapabilities {
   multipleTasks: true;
   onDemandTasks: true;
   autoApproval: true;
+  failureReasons: true;
+  terminalNotifications: true;
 }
 
 export interface AgentBridgeApi {
