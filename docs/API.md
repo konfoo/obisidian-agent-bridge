@@ -359,6 +359,13 @@ calling plugin can show its own UI and call `focus()` again later.
 
 Cancelling also dismisses any pending permission or elicitation.
 
+### Steering
+
+The beta.2 task API does not expose steering. Call `focus()` to open the task's
+chat; the user can then add instructions to the active turn or queue them for
+the next turn. Steering is a chat action because the user needs to see the turn
+state and delivery status.
+
 ## Owner-based management
 
 Use `owner` to namespace tasks by calling plugin.

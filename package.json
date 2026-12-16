@@ -4,7 +4,7 @@
   "description": "Chat with ACP agents such as Codex inside Obsidian.",
   "private": true,
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "scripts": {
     "build": "node esbuild.config.mjs production",
     "dev": "node esbuild.config.mjs dev",
