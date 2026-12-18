@@ -60,6 +60,7 @@ import {
 } from "./elicitation-layout";
 import type { ElicitationFormRequest, ElicitationProperty, ElicitationResponse } from "../acp/connection";
 import { extractImageTargets, extractWikiLinks, isInsideCode, type ImageTarget } from "../wiki/links";
+import { vaultResourceUri } from "../workspace";
 import { strings } from "../i18n";
 import { displayTextOf } from "./message-text";
 
@@ -2054,7 +2055,7 @@ export class AgentBridgeChatView extends ItemView {
       blocks.push({
         type: "resource",
         resource: {
-          uri: `obsidian://note/${encodeURI(note.path)}`,
+          uri: vaultResourceUri(controller.vaultRoot, note.path),
           mimeType: "text/markdown",
           text: content,
         },

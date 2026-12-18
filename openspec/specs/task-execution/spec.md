@@ -62,7 +62,6 @@ The `agent-bridge` note button block SHALL reject an `approval` field. Auto appr
 - **WHEN** an `agent-bridge` button block contains `approval`
 - **THEN** the block is rejected with an inline error instead of starting an auto-approval task
 
-
 ### Requirement: Tasks report a lifecycle status
 
 A task SHALL begin in `starting`, move to `running` while the agent works, move to `waiting` when user action is required, and end in exactly one of `completed`, `cancelled`, or `error`.
@@ -187,3 +186,19 @@ A task that ends with `status: "error"` SHALL report the cause as `needs-input` 
 
 - **WHEN** a task ends with an error that is not one of the documented causes
 - **THEN** the task ends with `error` and `failureReason: "unknown"`
+
+### Requirement: Task workspace modes keep the vault usable without changing the API shape
+
+A task SHALL resolve `workspace: "configured"` to the configured working folder, `workspace: "vault"` to the vault root, and `workspace: { cwd }` to the given folder. Whenever the resulting working folder is not the vault root, the vault root SHALL be available as an additional directory. The public request and result shapes SHALL remain unchanged.
+
+#### Scenario: Configured task keeps intermediates outside the vault
+- **WHEN** a task omits `workspace` and the configured working folder is outside the vault
+- **THEN** the task uses the working folder as cwd and includes the vault root in `additionalDirectories`
+
+#### Scenario: Vault task uses the vault root
+- **WHEN** a task sets `workspace` to `vault`
+- **THEN** the task uses the vault root as cwd and omits the additional vault directory
+
+#### Scenario: Custom task folder still edits vault notes
+- **WHEN** a task sets `workspace` to `{ cwd: "/tmp/project" }`
+- **THEN** the task uses that folder as cwd and includes the vault root in `additionalDirectories`

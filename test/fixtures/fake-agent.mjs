@@ -10,6 +10,8 @@ import * as acp from "@agentclientprotocol/sdk/experimental/v2/unstable";
 const args = new Set(process.argv.slice(2));
 const supportsSteering = !args.has("--no-steering");
 const supportsOptions = !args.has("--no-options");
+const supportsAdditionalDirectories = !args.has("--no-additional-directories");
+const supportsSystemPrompt = !args.has("--no-system-prompt");
 const earlyConfigUpdate = args.has("--early-config");
 const forgetSessions = args.has("--no-session") || args.has("--forget");
 const statePath = process.env.FAKE_AGENT_STATE;
@@ -148,6 +150,8 @@ app.onRequest(acp.methods.agent.initialize, () => ({
     session: {
       prompt: { embeddedContext: {}, image: {}, skill: { inline: {} } },
       ...(supportsOptions ? { options: {} } : {}),
+      ...(supportsAdditionalDirectories ? { additionalDirectories: {} } : {}),
+      ...(supportsSystemPrompt ? { systemPrompt: {} } : {}),
       delete: {},
       fork: {},
     },

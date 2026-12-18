@@ -159,6 +159,12 @@ export interface AutoReconnectOptions {
 export interface ChatControllerOptions {
   createAgent(handlers: AgentHandlers): AgentApi;
   cwd: string;
+  /** Absolute vault root, when the host is running on a filesystem vault. */
+  vaultRoot?: string;
+  /** Additional workspace roots exposed to the agent when it advertises support. */
+  additionalDirectories?: string[];
+  /** System-level workspace instructions appended when the agent advertises support. */
+  systemPrompt?: string;
   configOptions?: Record<string, string>;
   /** Creates client ids for submissions; tests can inject deterministic values. */
   newId?: () => string;
@@ -263,6 +269,10 @@ export class ChatController {
     return this.options.cwd;
   }
 
+  get vaultRoot(): string | undefined {
+    return this.options.vaultRoot;
+  }
+
   /** Stops a subagent's current work. Returns false when the child cannot be cancelled. */
   async cancelSubagent(sessionId: string): Promise<boolean> {
     const record = this.subagents.get(sessionId);
@@ -325,7 +335,13 @@ export class ChatController {
         // Start from an empty state; the replay rebuilds the transcript.
         this.patch({ session: createSessionState(previous.sessionId, previous.cwd ?? this.options.cwd), replaying: true });
         try {
-          const resumed = await agent.resumeSession({ sessionId: previous.sessionId, cwd: previous.cwd ?? this.options.cwd, replay: true });
+          const resumed = await agent.resumeSession({
+            sessionId: previous.sessionId,
+            cwd: previous.cwd ?? this.options.cwd,
+            replay: true,
+            additionalDirectories: this.options.additionalDirectories,
+            systemPrompt: this.options.systemPrompt,
+          });
           if (!this.replayCompleted) throw new Error(strings.controller.detail.replayIncomplete);
           const current = this.snapshot.session;
           if (current) this.patch({ session: { ...current, commands: resumed.commands } });
@@ -460,7 +476,11 @@ export class ChatController {
     const previous = this.snapshot.session;
     this.patch({ phase: "restoring", detail: strings.controller.detail.forking });
     try {
-      const forked = await agent.forkSession(params);
+      const forked = await agent.forkSession({
+        ...params,
+        additionalDirectories: this.options.additionalDirectories,
+        systemPrompt: this.options.systemPrompt,
+      });
       const restored = await this.resumeInto(forked.sessionId, params.cwd, previous);
       if (!restored) {
         this.patch({ phase: "ready", detail: strings.controller.detail.forkOpenFailed, replaying: false });
@@ -723,7 +743,13 @@ export class ChatController {
     this.pendingSteers = [];
     this.patch({ session: createSessionState(sessionId, cwd), subagents: [], replaying: true, configPending: undefined });
     try {
-      const resumed = await agent.resumeSession({ sessionId, cwd, replay: true });
+      const resumed = await agent.resumeSession({
+        sessionId,
+        cwd,
+        replay: true,
+        additionalDirectories: this.options.additionalDirectories,
+        systemPrompt: this.options.systemPrompt,
+      });
       if (!this.replayCompleted) throw new Error(strings.controller.detail.replayFailed);
       const current = this.snapshot.session;
       if (current) {
@@ -761,7 +787,12 @@ export class ChatController {
     this.openingSession = true;
     this.pendingSessionUpdates = [];
     try {
-      const { sessionId, commands, configOptions } = await agent.newSession({ cwd: this.options.cwd, configOptions: this.options.configOptions });
+      const { sessionId, commands, configOptions } = await agent.newSession({
+        cwd: this.options.cwd,
+        configOptions: this.options.configOptions,
+        additionalDirectories: this.options.additionalDirectories,
+        systemPrompt: this.options.systemPrompt,
+      });
       this.patch({
         session: { ...createSessionState(sessionId, this.options.cwd), commands, configOptions },
         subagents: [],

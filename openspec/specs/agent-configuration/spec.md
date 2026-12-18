@@ -54,18 +54,29 @@ The Advanced settings SHALL continue to expose the executable, launch arguments,
 - **WHEN** the user opens Advanced settings
 - **THEN** the user can edit the executable, launch arguments, environment variables, and new-session defaults
 
-
 ### Requirement: The agent workspace can be the vault or an external folder
 
-The settings SHALL let the user use the vault root as the agent working directory or choose an external folder. An empty external path SHALL fall back to the default workspace folder. The folder SHALL be created when missing.
+The settings SHALL let the user choose between a folder outside the vault (default) and the vault root as the agent working folder. The default path SHALL be `~/Documents/agent-bridge/{{vault}}` with `{{vault}}` replaced by the vault name, and an absolute override SHALL be allowed. Empty paths SHALL use the default and `~` SHALL expand to the home folder. Missing folders SHALL be created, and vault notes SHALL remain editable when the working folder is outside the vault.
 
 #### Scenario: Vault workspace is enabled
-- **WHEN** the user enables vault workspace
+- **WHEN** the user selects the vault as the working folder
 - **THEN** new chat and task sessions use the vault root
 
 #### Scenario: The external folder is missing
 - **WHEN** the configured workspace folder does not exist
 - **THEN** the plugin creates it before starting the agent
+
+#### Scenario: The folder path uses the vault name
+- **WHEN** the folder path contains `{{vault}}`
+- **THEN** the plugin replaces it with the vault name before using the folder
+
+#### Scenario: The folder path is empty
+- **WHEN** the folder path is left empty
+- **THEN** the default template is used and its resolved path is shown in settings
+
+#### Scenario: The working folder is outside the vault
+- **WHEN** the user opens the chat with the default folder setting
+- **THEN** the agent works outside the vault while vault notes remain editable
 
 ### Requirement: Advanced settings expose process configuration
 

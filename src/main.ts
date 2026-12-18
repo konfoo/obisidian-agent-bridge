@@ -20,7 +20,6 @@ import {
   type PermissionOption,
   type PermissionRequest,
 } from "./acp/connection";
-import { expandHome } from "./acp/command";
 import { AgentBridgeApiHost } from "./api/host";
 import type { AgentBridgeApi } from "./api/types";
 import { parseButtonBlockConfig } from "./button-block";
@@ -33,7 +32,6 @@ import { DiagnosticLog } from "./log/diagnostic-log";
 import {
   AgentBridgeSettingTab,
   DEFAULT_SETTINGS,
-  DEFAULT_WORKSPACE_DIR,
   type AgentBridgeSettings,
 } from "./settings";
 import { parseKeyValue, parseLines } from "./settings-parsers";
@@ -44,6 +42,13 @@ import { noteLinkPath, replaceWikiLinks } from "./wiki/links";
 import { AgentBridgeChatView, VIEW_TYPE_AGENT_BRIDGE } from "./ui/chat-view";
 import { TaskButtonModal } from "./ui/task-button-modal";
 import { resolveLanguage, setLanguage, strings } from "./i18n";
+import {
+  migrateWorkspaceSettings,
+  resolveTaskWorkingFolder,
+  resolveWorkspaceFolder,
+  vaultAdditionalDirectories,
+  workspaceSystemPrompt,
+} from "./workspace";
 
 /** The title used by `{{session}}`; falls back to the first user message. */
 function exportSessionName(state: SessionState): string {
@@ -214,6 +219,9 @@ export default class AgentBridgePlugin extends Plugin {
     if (logging && !this.diagnostic.isOpen) void this.openDiagnostics();
     const clientInfo = { name: "agent-bridge", version: this.manifest.version };
     const cwd = options.cwd ?? this.resolveWorkspaceDir();
+    const vaultRoot = this.resolveVaultRoot();
+    const additionalDirectories = vaultRoot ? vaultAdditionalDirectories(vaultRoot, cwd) : [];
+    const systemPrompt = vaultRoot ? workspaceSystemPrompt(vaultRoot, cwd) : undefined;
     const last = this.settings.lastSession;
     const restoreSessionId = options.restoreSession === false
       ? undefined
@@ -222,6 +230,9 @@ export default class AgentBridgePlugin extends Plugin {
         : undefined;
     const controller = new ChatController({
       cwd,
+      vaultRoot,
+      additionalDirectories,
+      systemPrompt,
       restoreSessionId,
       onSessionChanged: (sessionId, sessionCwd) => {
         if (options.rememberSession === false) return;
@@ -408,14 +419,10 @@ export default class AgentBridgePlugin extends Plugin {
   }
 
   private resolveTaskWorkspace(workspace: TaskRequest["workspace"]): string {
-    if (!workspace || workspace === "configured") return this.resolveWorkspaceDir();
-    if (workspace === "vault") {
-      const adapter = this.app.vault.adapter;
-      if (adapter instanceof FileSystemAdapter) return adapter.getBasePath();
-      throw new Error(strings.notices.vaultPath);
-    }
-    const cwd = resolve(expandHome(workspace.cwd.trim()));
-    mkdirSync(cwd, { recursive: true });
+    const vaultRoot = this.resolveVaultRoot();
+    if (workspace === "vault" && !vaultRoot) throw new Error(strings.notices.vaultPath);
+    const cwd = resolveTaskWorkingFolder(workspace, this.resolveWorkspaceDir(), vaultRoot ?? "");
+    if (workspace && typeof workspace === "object") mkdirSync(cwd, { recursive: true });
     return cwd;
   }
 
@@ -783,13 +790,19 @@ export default class AgentBridgePlugin extends Plugin {
     }
   }
 
-  /** The folder the agent works in. The vault is only used when the user opts in. */
+  private resolveVaultRoot(): string | undefined {
+    const adapter = this.app.vault.adapter;
+    return adapter instanceof FileSystemAdapter ? resolve(adapter.getBasePath()) : undefined;
+  }
+
+  /** The folder the agent works in: the vault root or the configured folder template. */
   resolveWorkspaceDir(): string {
-    if (this.settings.useVaultAsWorkspace) {
-      const adapter = this.app.vault.adapter;
-      if (adapter instanceof FileSystemAdapter) return adapter.getBasePath();
+    const vaultRoot = this.resolveVaultRoot();
+    if (this.settings.workspaceMode === "vault") {
+      if (!vaultRoot) throw new Error(strings.notices.vaultPath);
+      return vaultRoot;
     }
-    const directory = expandHome(this.settings.workspaceDir.trim()) || DEFAULT_WORKSPACE_DIR;
+    const directory = resolveWorkspaceFolder(this.settings.workspaceDir, this.app.vault.getName());
     try {
       mkdirSync(directory, { recursive: true });
     } catch (error) {
@@ -806,8 +819,19 @@ export default class AgentBridgePlugin extends Plugin {
   }
 
   private async loadSettings(): Promise<void> {
-    const data = (await this.loadData()) as Partial<AgentBridgeSettings> | null;
-    this.settings = { ...DEFAULT_SETTINGS, exportedSessions: {}, ...data };
+    const data = (await this.loadData()) as
+      | (Partial<AgentBridgeSettings> & { useVaultAsWorkspace?: boolean })
+      | null;
+    const migrated = migrateWorkspaceSettings(data);
+    const rest = { ...(data ?? {}) } as Partial<AgentBridgeSettings> & { useVaultAsWorkspace?: boolean };
+    delete rest.useVaultAsWorkspace;
+    this.settings = {
+      ...DEFAULT_SETTINGS,
+      exportedSessions: {},
+      ...rest,
+      workspaceMode: migrated.workspaceMode,
+      workspaceDir: migrated.workspaceDir,
+    };
   }
 
   private async openDiagnostics(): Promise<void> {

@@ -6,6 +6,7 @@ import {
   type PermissionRequest,
 } from "../acp/connection";
 import { textOf, type ContentBlock, type SessionState } from "../session/state";
+import { vaultResourceUri } from "../workspace";
 import { strings } from "../i18n";
 
 export type TaskStatus = "starting" | "running" | "waiting" | "completed" | "cancelled" | "error";
@@ -187,7 +188,7 @@ export class AgentTask {
           blocks.push({
             type: "resource",
             resource: {
-              uri: `obsidian://note/${encodeURI(this.request.context.path)}`,
+              uri: vaultResourceUri(this.controller.vaultRoot, this.request.context.path),
               mimeType: "text/markdown",
               text: this.request.context.text,
             },

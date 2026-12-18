@@ -82,6 +82,10 @@ export interface InitializeInfo {
   supportsDelete: boolean;
   /** The agent can fork a session (ACP session cursors extension). */
   supportsFork: boolean;
+  /** The agent accepts additional workspace roots on session lifecycle requests. */
+  supportsAdditionalDirectories: boolean;
+  /** The agent accepts client-provided system prompt instructions. */
+  supportsSystemPrompt: boolean;
 }
 
 /** One entry of the agent's session list. */
@@ -119,14 +123,31 @@ export interface AgentApi {
   readonly info: InitializeInfo | undefined;
   connect(): Promise<InitializeInfo>;
   authStatus(): Promise<{ state: string }>;
-  newSession(params: { cwd: string; configOptions?: Record<string, string> }): Promise<SessionSetup>;
+  newSession(params: {
+    cwd: string;
+    configOptions?: Record<string, string>;
+    additionalDirectories?: string[];
+    systemPrompt?: string;
+  }): Promise<SessionSetup>;
   /** Reattaches to an existing session; with `replay` the agent replays its history first. */
-  resumeSession(params: { sessionId: string; cwd: string; replay: boolean }): Promise<SessionSetup>;
+  resumeSession(params: {
+    sessionId: string;
+    cwd: string;
+    replay: boolean;
+    additionalDirectories?: string[];
+    systemPrompt?: string;
+  }): Promise<SessionSetup>;
   listSessions(params: { cwd?: string; cursor?: string }): Promise<SessionPage>;
   /** Deletes a session. A session that is already gone counts as deleted. */
   deleteSession(sessionId: string): Promise<void>;
   /** Copies a session, optionally only the turns before a cursor. */
-  forkSession(params: { sessionId: string; cwd: string; cursorId?: string }): Promise<SessionSetup>;
+  forkSession(params: {
+    sessionId: string;
+    cwd: string;
+    cursorId?: string;
+    additionalDirectories?: string[];
+    systemPrompt?: string;
+  }): Promise<SessionSetup>;
   /** Changes one advertised config option and returns the complete new list. */
   setConfigOption(params: {
     sessionId: string;
@@ -336,6 +357,8 @@ export class AgentConnection implements AgentApi {
       supportsSessionList: capabilities.session !== undefined && capabilities.session !== null,
       supportsDelete: session.delete !== undefined && session.delete !== null,
       supportsFork: session.fork !== undefined && session.fork !== null,
+      supportsAdditionalDirectories: session.additionalDirectories !== undefined && session.additionalDirectories !== null,
+      supportsSystemPrompt: session.systemPrompt !== undefined && session.systemPrompt !== null,
     };
     this.handlers.onStatus("ready");
     return this.info;
@@ -351,7 +374,30 @@ export class AgentConnection implements AgentApi {
     }
   }
 
-  async newSession(params: { cwd: string; configOptions?: Record<string, string> }): Promise<SessionSetup> {
+  /** Capability-gated workspace scope fields shared by session lifecycle requests. */
+  private sessionScope(params: {
+    cwd: string;
+    additionalDirectories?: string[];
+    systemPrompt?: string;
+  }): { additionalDirectories?: string[]; systemPrompt?: { mode: "append"; content: { type: "text"; text: string }[] } } {
+    const additionalDirectories = (params.additionalDirectories ?? [])
+      .filter((directory, index, all) => directory.length > 0 && directory !== params.cwd && all.indexOf(directory) === index);
+    return {
+      ...(this.info?.supportsAdditionalDirectories && additionalDirectories.length > 0
+        ? { additionalDirectories }
+        : {}),
+      ...(this.info?.supportsSystemPrompt && params.systemPrompt
+        ? { systemPrompt: { mode: "append" as const, content: [{ type: "text" as const, text: params.systemPrompt }] } }
+        : {}),
+    };
+  }
+
+  async newSession(params: {
+    cwd: string;
+    configOptions?: Record<string, string>;
+    additionalDirectories?: string[];
+    systemPrompt?: string;
+  }): Promise<SessionSetup> {
     // Initial values are an unstable ACP v2 extension. Only send them when the
     // agent advertises `session.options`; otherwise the session starts with the
     // agent's defaults and the user can change them afterwards.
@@ -361,7 +407,8 @@ export class AgentConnection implements AgentApi {
     const result = await this.agent.request(acp.methods.agent.session.new, {
       cwd: params.cwd,
       ...(initialConfigOptions.length ? { configOptions: initialConfigOptions } : {}),
-    });
+      ...this.sessionScope(params),
+    } as never);
     return {
       sessionId: result.sessionId,
       commands: toSlashCommands(result.availableCommands),
@@ -369,11 +416,18 @@ export class AgentConnection implements AgentApi {
     };
   }
 
-  async resumeSession(params: { sessionId: string; cwd: string; replay: boolean }): Promise<SessionSetup> {
+  async resumeSession(params: {
+    sessionId: string;
+    cwd: string;
+    replay: boolean;
+    additionalDirectories?: string[];
+    systemPrompt?: string;
+  }): Promise<SessionSetup> {
     const result = await this.agent.request(acp.methods.agent.session.resume, {
       sessionId: params.sessionId,
       cwd: params.cwd,
       ...(params.replay ? { replayFrom: { type: "start" as const } } : {}),
+      ...this.sessionScope(params),
     } as never);
     // The response confirms that the session is active again; it carries no new id.
     return {
@@ -409,11 +463,18 @@ export class AgentConnection implements AgentApi {
     }
   }
 
-  async forkSession(params: { sessionId: string; cwd: string; cursorId?: string }): Promise<SessionSetup> {
+  async forkSession(params: {
+    sessionId: string;
+    cwd: string;
+    cursorId?: string;
+    additionalDirectories?: string[];
+    systemPrompt?: string;
+  }): Promise<SessionSetup> {
     const result = await this.agent.request(acp.methods.agent.session.fork, {
       sessionId: params.sessionId,
       cwd: params.cwd,
       ...(params.cursorId ? { cursorId: params.cursorId } : {}),
+      ...this.sessionScope(params),
     } as never);
     const response = result as unknown as { sessionId?: string; availableCommands?: unknown; configOptions?: unknown };
     if (!response.sessionId) throw new Error("The agent did not return the forked session.");

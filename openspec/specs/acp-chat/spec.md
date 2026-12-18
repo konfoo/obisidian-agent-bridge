@@ -142,7 +142,6 @@ The chat SHALL show connecting, running, waiting, idle, disconnected, replaying,
 - **WHEN** the agent reports an authentication requirement
 - **THEN** the chat shows an external-login hint and does not start a login flow
 
-
 ### Requirement: Elicitation forms are inline in the chat
 
 The chat SHALL render elicitation forms inside the conversation view rather than in a separate modal window. The form SHALL remain usable while the conversation is visible.
@@ -562,3 +561,19 @@ The permission picker title SHALL read `Permissions`. The collaboration control'
 
 - **WHEN** a screen reader reaches the collaboration control
 - **THEN** its accessible name is `Build / Plan`
+
+### Requirement: Chat sessions carry the configured workspace scope
+
+A chat session SHALL use the configured working folder as its cwd. The vault root SHALL be available as an additional directory when it differs from the working folder, and the workspace instructions SHALL be sent when advertised by the agent. Reconnect, restore, new-session, and fork operations SHALL preserve the same scope.
+
+#### Scenario: Chat starts in the default folder
+- **WHEN** the chat opens with the default working folder outside the vault
+- **THEN** the session uses the working folder as cwd and can edit vault notes through the additional directory
+
+#### Scenario: Chat starts in the vault
+- **WHEN** the working folder setting selects the vault
+- **THEN** the session uses the vault root as cwd without an additional vault directory
+
+#### Scenario: Chat reconnects or restores a session
+- **WHEN** the current or historical session is resumed
+- **THEN** the resumed session keeps the working directory, additional directories, and workspace instructions

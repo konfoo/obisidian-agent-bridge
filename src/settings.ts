@@ -8,8 +8,6 @@ import {
   type SettingDefinitionItem,
   type SettingGroup,
 } from "obsidian";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type AgentBridgePlugin from "./main";
 import type { SessionUsage } from "./session/state";
 import { probeAgent, type AgentProbeResult } from "./acp/probe";
@@ -23,6 +21,11 @@ import {
   DEFAULT_EXPORT_FOLDER,
   resolveExportDestination,
 } from "./export-template";
+import {
+  DEFAULT_WORKSPACE_TEMPLATE,
+  resolveWorkspaceFolder,
+  type WorkspaceMode,
+} from "./workspace";
 
 export interface AgentBridgeSettings {
   /** Executable that speaks ACP v2 over stdio. */
@@ -33,8 +36,9 @@ export interface AgentBridgeSettings {
   agentEnv: string;
   /** One `configId=value` per line, applied when a session starts. */
   sessionOptions: string;
-  useVaultAsWorkspace: boolean;
-  /** Absolute path used when the vault is not the working directory. Empty selects the default. */
+  /** Whether the agent works in the vault root or in a folder outside it. */
+  workspaceMode: WorkspaceMode;
+  /** Absolute folder template for folder mode. Empty selects the default template. */
   workspaceDir: string;
   /** Opt-in: records protocol messages, which include conversation text. */
   diagnosticLog: boolean;
@@ -69,7 +73,7 @@ const PROBE_SETTING_KEYS = new Set<keyof AgentBridgeSettings>([
   "agentCommand",
   "agentArgs",
   "agentEnv",
-  "useVaultAsWorkspace",
+  "workspaceMode",
   "workspaceDir",
 ]);
 
@@ -78,14 +82,12 @@ type ProbeState =
   | { status: "testing" }
   | { status: "done"; result: AgentProbeResult };
 
-export const DEFAULT_WORKSPACE_DIR = join(homedir(), "Documents", "agent-bridge");
-
 export const DEFAULT_SETTINGS: AgentBridgeSettings = {
   agentCommand: "codex-acp",
   agentArgs: "",
   agentEnv: "",
   sessionOptions: "",
-  useVaultAsWorkspace: false,
+  workspaceMode: "folder",
   workspaceDir: "",
   diagnosticLog: false,
   autoReconnect: true,
@@ -112,13 +114,15 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
 
   override async setControlValue(key: string, value: unknown): Promise<void> {
     await super.setControlValue(key, value);
-    if (PROBE_SETTING_KEYS.has(key as keyof AgentBridgeSettings)) {
-      this.probeSeq += 1;
-      this.probe = { status: "idle" };
-      this.refreshProbe?.();
-    }
+    if (PROBE_SETTING_KEYS.has(key as keyof AgentBridgeSettings)) this.markProbeStale();
     // Re-evaluate visibility and disabled predicates after structural changes.
-    if (key === "useVaultAsWorkspace" || key === "autoReconnect") this.refreshDomState();
+    if (key === "workspaceMode" || key === "autoReconnect") this.refreshDomState();
+  }
+
+  private markProbeStale(): void {
+    this.probeSeq += 1;
+    this.probe = { status: "idle" };
+    this.refreshProbe?.();
   }
 
   private templateContext() {
@@ -136,6 +140,55 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
       this.templateContext(),
     );
     return formatExportTemplateErrors(destination.errors, kind)[0];
+  }
+
+  private renderWorkspaceMode(setting: Setting): void {
+    setting.setName(strings.settings.workspace.modeName);
+    const applyDescription = () => {
+      setting.setDesc(
+        this.plugin.settings.workspaceMode === "vault"
+          ? strings.settings.workspace.modeVaultDesc
+          : strings.settings.workspace.modeDesc,
+      );
+    };
+    setting.addDropdown((dropdown) => {
+      dropdown.addOption("folder", strings.settings.workspace.modeFolder);
+      dropdown.addOption("vault", strings.settings.workspace.modeVault);
+      dropdown.setValue(this.plugin.settings.workspaceMode);
+      dropdown.onChange(async (value) => {
+        this.plugin.settings.workspaceMode = value === "vault" ? "vault" : "folder";
+        await this.plugin.saveData(this.plugin.settings);
+        this.markProbeStale();
+        applyDescription();
+        this.refreshDomState();
+      });
+    });
+    applyDescription();
+  }
+
+  private renderWorkspaceFolderPreview(setting: Setting, group: SettingGroup): () => void {
+    setting.descEl.addClass("agent-bridge-export-preview");
+    let input: HTMLInputElement | undefined;
+    const update = () => {
+      const template = input?.value ?? this.plugin.settings.workspaceDir;
+      const resolved = resolveWorkspaceFolder(template, this.plugin.app.vault.getName());
+      setting.descEl.empty();
+      setting.descEl.createDiv({
+        cls: "agent-bridge-export-preview-row",
+        text: resolved,
+      });
+    };
+    const attach = () => {
+      input = group.listEl.querySelector<HTMLInputElement>('.setting-item input[type="text"]') ?? undefined;
+      input?.addEventListener("input", update);
+      update();
+    };
+    const timer = window.setTimeout(attach, 0);
+    update();
+    return () => {
+      window.clearTimeout(timer);
+      input?.removeEventListener("input", update);
+    };
   }
 
   private renderExportPreview(setting: Setting, group: SettingGroup): () => void {
@@ -394,15 +447,26 @@ export class AgentBridgeSettingTab extends PluginSettingTab {
         heading: strings.settings.sections.workspace,
         items: [
           {
-            name: strings.settings.workspace.vaultAccessName,
-            desc: strings.settings.workspace.vaultAccessDesc,
-            control: { type: "toggle", key: "useVaultAsWorkspace" },
+            name: strings.settings.workspace.modeName,
+            id: "workspace-mode",
+            render: (setting) => this.renderWorkspaceMode(setting),
           },
           {
-            name: strings.settings.workspace.directoryName,
-            desc: strings.settings.workspace.directoryDesc(DEFAULT_WORKSPACE_DIR),
-            control: { type: "text", key: "workspaceDir" },
-            visible: () => !this.plugin.settings.useVaultAsWorkspace,
+            name: strings.settings.workspace.folderName,
+            id: "workspace-folder",
+            desc: strings.settings.workspace.folderDesc(DEFAULT_WORKSPACE_TEMPLATE),
+            control: {
+              type: "text",
+              key: "workspaceDir",
+              placeholder: DEFAULT_WORKSPACE_TEMPLATE,
+            },
+            visible: () => this.plugin.settings.workspaceMode === "folder",
+          },
+          {
+            name: strings.settings.workspace.currentFolderName,
+            id: "workspace-current-folder",
+            render: (setting, group) => this.renderWorkspaceFolderPreview(setting, group),
+            visible: () => this.plugin.settings.workspaceMode === "folder",
           },
         ],
       },

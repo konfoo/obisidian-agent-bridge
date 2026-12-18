@@ -346,11 +346,15 @@ export const en = {
       filenameDesc: "Defaults to {{date:YYYY-MM-DD_HH:mm}}_{{session}}.md. Supports {{date+1d:...}} and {{date<startOf=week>:...}}. Invalid characters such as : become -.",
     },
     workspace: {
-      vaultAccessName: "Let the agent read and write this vault",
-      vaultAccessDesc: "When enabled, the agent can read and write files in this vault. Enable it only when needed.",
-      directoryName: "Working directory",
-      directoryDesc: (defaultDir: string): string =>
-        `The folder where the agent works when not using the vault. Defaults to ${defaultDir} when empty.`,
+      modeName: "Working folder",
+      modeDesc: "Where the agent keeps temporary and intermediate files. Vault notes remain editable in place.",
+      modeVaultDesc: "The agent works in the vault. Temporary files and intermediate artifacts may be created inside the vault.",
+      modeFolder: "Folder outside vault",
+      modeVault: "Vault",
+      folderName: "Folder",
+      folderDesc: (defaultTemplate: string): string =>
+        `Absolute path. Leave empty to use ${defaultTemplate}. {{vault}} is replaced by the vault name.`,
+      currentFolderName: "Current folder",
     },
     conversation: {
       restoreName: "Open the previous conversation",

@@ -128,8 +128,9 @@ expand `[[...]]` note references, `$skill` tokens, or any other syntax inside an
 API task prompt.
 
 - **Note content**: API prompts are literal text. To give the agent note
-  content, include it in the prompt or instruct the agent to read a vault path.
-  Only a note button with `context: hosting` attaches a note automatically.
+  content, include it in the prompt or instruct the agent to read a vault path;
+  the vault root is added as an additional workspace directory when the agent
+  supports it. Only a note button with `context: hosting` attaches a note automatically.
   Chat composer input is the only place where `[[...]]` links are resolved.
 - **Skills on Codex**: include `$skill-name` in the prompt. Codex selects the
   skill from that token. The API has no separate `skills` field, and the plugin
@@ -209,13 +210,17 @@ rejected before the prompt is sent.
 
 ### Workspace
 
-- `configured`: use the plugin's workspace settings.
-- `vault`: use the vault root. Use this when the agent should create or update
-  vault notes directly.
-- `{ cwd }`: use an absolute directory for this task.
+- `configured` (default): use the plugin's working folder. When the working
+  folder is not the vault root, the vault root is added as an additional
+  workspace directory so the task can edit notes in place.
+- `vault`: use the vault root as `cwd`. No additional vault directory is added.
+- `{ cwd }`: use an absolute directory as `cwd`. The vault root is still added
+  as an additional workspace directory when it differs from `cwd`.
 
-The workspace override is scoped to the task. It does not change global plugin
-settings.
+Vault access in folder mode requires an ACP v2 agent that advertises
+`additionalDirectories`. Workspace instructions are appended through
+`systemPrompt` when the agent advertises it. The workspace override is scoped
+to the task and does not change global plugin settings.
 
 ## Task handle
 
@@ -497,8 +502,10 @@ Codes:
 - Auto approval is API-only. Note button blocks reject `approval`.
 - A note button block is untrusted Markdown: it can contain a prompt. Review
   shared notes before clicking.
-- A task can request `workspace: "vault"`. This gives the agent access to the
-  vault for that task only; the global setting is unchanged.
+- By default the agent's working folder is outside the vault (`~/Documents/agent-bridge/{{vault}}`)
+  and the vault root is exposed as an additional directory for editing notes.
+  `workspace: "vault"` makes the vault root the task's `cwd`; the global setting
+  is unchanged.
 - `mode` and `collaboration_mode` are locked to defaults for tasks.
 - `on-demand` tasks keep running without a visible tab. The calling plugin is
   responsible for showing that they exist and for cancelling them when no

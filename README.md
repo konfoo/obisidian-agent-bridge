@@ -28,7 +28,7 @@ English | [日本語](README.ja.md)
 - The API is the product, with a deliberately small surface.
 - Steering is a first-class action in the cockpit.
 - The chat UI is a cockpit, not a terminal wrapper.
-- The vault is the workspace.
+- The vault is where notes live, not where temporary files accumulate.
 - Keep the agent local; the plugin is not a middleman.
 - Markdown is the durable record.
 - Follow Obsidian's language; leave agent text untouched.
@@ -113,7 +113,7 @@ Claude Code will be added as a preset after verification. An agent that does not
 
 - **Connection status**: Test connection runs only `initialize` and checks the agent name, version, ACP v2, and authentication state. It does not create a session or send a prompt.
 - **Codex setup**: Shows the install command and sign-in steps.
-- **Let the agent read and write this vault**: Off by default. While off, the agent works outside the vault (default `~/Documents/agent-bridge`) and only receives referenced notes.
+- **Working folder**: Defaults to a folder outside the vault at `~/Documents/agent-bridge/{{vault}}` (`{{vault}}` is replaced by the vault name). Leave the path empty for the default, or set any absolute path; `~` is expanded. The vault is added as an additional workspace directory so notes remain editable in place. Selecting **Vault** uses the vault root as the working folder and may place temporary files inside the vault. Requires an ACP v2 agent that advertises `additionalDirectories`; no fallback is provided for agents without it.
 - **Model and reasoning**: Change these from the chat selectors. To set new-conversation defaults, use **Advanced → New conversation defaults**.
 - **Diagnostic log**: Log protocol traffic to the plugin folder. It includes conversation content, so it is off by default.
 - **Advanced**: Sets the executable, arguments, environment variables, and new-conversation defaults (one `configId=value` per line). Environment variables are stored in plain text in the settings file.
@@ -140,7 +140,6 @@ text: Create today's schedule note
 prompt: |
   Summarize today's Google Calendar events and meeting URLs,
   then create Calendar/2026-12-07.md.
-workspace: vault
 config:
   model: gpt-6-luna
   reasoning_effort: high
@@ -163,6 +162,8 @@ When a task needs input, a notice shows the task name and an **Open task** butto
 | `config` | No | Per-task configOptions such as `model` and `reasoning_effort` |
 
 `context: hosting` is useful for "summarize this note" or "extract tasks from this note". It is unnecessary when the prompt is self-contained.
+
+Without `workspace`, the task uses the configured working folder and adds the vault as an additional directory, so it can edit notes while keeping intermediate files outside the vault. `workspace: vault` makes the vault root the working folder for that task.
 
 `config` cannot set `mode` or `collaboration_mode`. Tasks use the configured defaults. Setting them renders an inline error instead of a button.
 
@@ -197,7 +198,7 @@ const task = await host?.api?.runTask({
 - `presentation: "tab"` (default) opens a tab; `"on-demand"` starts without one
 - `task.focus()` opens the same conversation even without a tab. An `on-demand` task keeps running after its tab closes
 - `task.subscribe()` notifies only `status`, `currentTool`, and `pending` changes, not streaming text
-- `prompt` is passed to the agent as-is. API prompts do not resolve `[[...]]`. Include note content in the prompt or let the agent read a vault path. Automatic attachment is only available through `context: hosting` in note buttons; the chat composer resolves `[[...]]`
+- `prompt` is passed to the agent as-is. API prompts do not resolve `[[...]]`. Include note content in the prompt or let the agent read a vault path; the vault root is added as an additional workspace directory when the agent supports it. Automatic attachment is only available through `context: hosting` in note buttons; the chat composer resolves `[[...]]`
 - Codex skills are invoked by including `$skill-name` in the prompt. The API has no `skills` field
 - ACP plan updates are not exposed in task state. Use `status` / `currentTool` / `pending` for progress, and manage step-level progress in the caller's task note
 - When `status: "error"`, `failureReason` distinguishes the cause: `needs-input` (a question during auto approval), `permission-unavailable` (no `allow_once`), `agent-error`, `connection-lost`, or `unknown`. `completed` and `cancelled` do not include it
@@ -300,6 +301,8 @@ The UI follows Obsidian's language setting. English is the default, `ja` selects
 - Delete removes a conversation from the agent's history and cannot be undone. Deleting the current conversation starts a new one
 - Fork uses the agent's advertised fork cursor (`cursor_update`). Forks are available at user-turn boundaries, not before the first turn, during an active turn, or in the middle of a tool call
 - ACP v1-only agents are not supported
+- Vault editing requires an agent that advertises ACP `additionalDirectories` (Codex and Claude Code do). Workspace instructions are appended through `systemPrompt` when advertised
+- Temporary and intermediate files belong in the configured working folder. The working folder is a workspace choice, not a sandbox; an agent can still write elsewhere with the permissions it has
 - To use Codex MCP servers, use a codex-acp version that supports Codex 0.174 or later (2.13.1 or later)
 - LM Studio local models do not support the MCP tool format the current Codex sends, so MCP tools cannot be called through Codex. Cloud models are verified
 

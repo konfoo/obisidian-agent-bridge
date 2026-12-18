@@ -343,10 +343,14 @@ export const ja: StringCatalog = {
       filenameDesc: "既定は {{date:YYYY-MM-DD_HH:mm}}_{{session}}.md です。{{date+1d:...}} や {{date<startOf=week>:...}} も使えます。使用できない文字（: など）は - に置き換えます。",
     },
     workspace: {
-      vaultAccessName: "Vault を直接読み書きさせる",
-      vaultAccessDesc: "オンの場合、エージェントはこの Vault のファイルを直接読み書きできます。必要な場合だけオンにしてください。",
-      directoryName: "作業ディレクトリ",
-      directoryDesc: (defaultDir: string): string => `Vault を使わないときにエージェントが作業するフォルダーです。空欄なら ${defaultDir} です。`,
+      modeName: "作業フォルダー",
+      modeDesc: "エージェントが一時ファイルや中間成果物を置く場所です。Vaultのノートはその場で編集できます。",
+      modeVaultDesc: "エージェントはVaultを作業場所として動きます。一時ファイルや中間成果物がVault内に作られることがあります。",
+      modeFolder: "Vault外のフォルダー",
+      modeVault: "Vault",
+      folderName: "フォルダー",
+      folderDesc: (defaultTemplate: string): string => `Vault外の絶対パスを指定できます。空欄なら ${defaultTemplate} を使います。{{vault}} はVault名に置き換わります。`,
+      currentFolderName: "現在のフォルダー",
     },
     conversation: {
       restoreName: "前回の会話を開く",

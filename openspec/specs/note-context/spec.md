@@ -112,3 +112,15 @@ The plugin SHALL resolve `[[...]]` note references only when the prompt originat
 
 - **WHEN** the user sends a prompt from the chat composer with `[[Note]]`
 - **THEN** the linked note is resolved and attached as before
+
+### Requirement: Embedded note references expose their vault path
+
+Embedded note resources sent from the chat composer and from note-button hosting context SHALL identify the note by its actual absolute path in the vault so the agent can edit the note in place. The visible prompt text SHALL remain unchanged.
+
+#### Scenario: A chat prompt references a vault note
+- **WHEN** the chat composer embeds a resolved vault note
+- **THEN** the resource URI points to that note's absolute path in the vault
+
+#### Scenario: A note button includes hosting context
+- **WHEN** a task attaches its hosting note as context
+- **THEN** the embedded resource URI points to the hosting note's absolute path in the vault
