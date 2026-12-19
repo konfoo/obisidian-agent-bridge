@@ -48,8 +48,9 @@ import {
   type PreparedImage,
 } from "../attachments/image";
 import { copyText } from "./clipboard";
-import { isDiffBlock, renderDiffBlock } from "./diff";
+import { renderDiffBlock } from "./diff";
 import { turnMarkdown } from "./transcript";
+import { toolCallPresentation, toolStatusLabel } from "./tool-presentation";
 import { ConfirmModal, SessionHistoryModal } from "./modals";
 import { collectElicitationAnswers } from "./elicitation";
 import {
@@ -75,21 +76,6 @@ interface ImageAttachment {
   encodedBytes: number;
   width: number;
   height: number;
-}
-
-function iconForToolStatus(status: string | undefined): string {
-  switch (status) {
-    case "in_progress":
-      return "loader";
-    case "completed":
-      return "check";
-    case "failed":
-      return "x";
-    case "cancelled":
-      return "minus";
-    default:
-      return "circle";
-  }
 }
 
 /** Plain-text facts about the operation being approved, such as the exact command. */
@@ -713,7 +699,7 @@ export class AgentBridgeChatView extends ItemView {
           row.createSpan({ cls: "agent-bridge-subagent-text", text });
         } else if (entity.kind === "tool_call") {
           const row = body.createDiv({ cls: "agent-bridge-subagent-line is-tool" });
-          row.createSpan({ cls: "agent-bridge-subagent-speaker", text: strings.tool.status[entity.status as keyof typeof strings.tool.status] ?? entity.status ?? "" });
+          row.createSpan({ cls: "agent-bridge-subagent-speaker", text: toolStatusLabel(entity.status) });
           row.createSpan({ cls: "agent-bridge-subagent-text", text: entity.title?.trim() || strings.tool.fallbackTitle });
         }
       }
@@ -947,39 +933,35 @@ export class AgentBridgeChatView extends ItemView {
     el.className = "agent-bridge-entity agent-bridge-entity-tool";
     const card = el.ownerDocument.createElement("div");
     card.className = "agent-bridge-tool";
-    card.dataset.status = entity.status ?? "pending";
+    const presentation = toolCallPresentation(entity, snapshot.session?.terminals);
+    card.dataset.status = presentation.status;
     const head = card.createDiv({ cls: "agent-bridge-tool-head" });
     const icon = head.createSpan({ cls: "agent-bridge-tool-icon" });
-    setIcon(icon, iconForToolStatus(entity.status));
+    setIcon(icon, presentation.icon);
     head.createSpan({ cls: "agent-bridge-tool-title", text: entity.title?.trim() || strings.tool.fallbackTitle });
     head.createSpan({
       cls: "agent-bridge-tool-status",
-      text: strings.tool.status[entity.status as keyof typeof strings.tool.status] ?? entity.status ?? "",
+      text: presentation.statusLabel,
     });
-    const diffs = entity.content.filter(isDiffBlock);
-    const terminals = entity.content.filter((block) => block.type === "terminal");
-    const output = displayTextOf(entity.content.filter((block) => !isDiffBlock(block) && block.type !== "terminal"));
-    if (output) {
+    if (presentation.output) {
       const details = card.createEl("details", { cls: "agent-bridge-tool-output" });
       details.createEl("summary", { text: strings.tool.outputLabel });
-      details.createEl("pre").textContent = output;
+      details.createEl("pre").textContent = presentation.output;
     }
-    for (const terminalBlock of terminals) {
-      const terminal = snapshot.session?.terminals[String(terminalBlock.terminalId)];
+    for (const terminal of presentation.terminals) {
       const details = card.createEl("details", { cls: "agent-bridge-tool-output" });
-      details.open = Boolean(terminal?.output);
+      details.open = terminal.open;
       details.createEl("summary", { text: strings.tool.terminalLabel });
       const pre = details.createEl("pre");
-      pre.textContent = terminal?.output || (terminal?.command ?? "") || strings.tool.noOutput;
-      if (terminal?.exitStatus) {
+      pre.textContent = terminal.output || terminal.command || strings.tool.noOutput;
+      if (terminal.exitStatus) {
         pre.textContent += `\n${strings.tool.exitStatus}: ${JSON.stringify(terminal.exitStatus)}`;
       }
     }
-    for (const diff of diffs) renderDiffBlock(card, diff);
+    for (const diff of presentation.diffs) renderDiffBlock(card, diff);
     const previous = el.firstElementChild;
     if (previous) previous.replaceWith(card);
     else el.appendChild(card);
-
   }
 
   /**

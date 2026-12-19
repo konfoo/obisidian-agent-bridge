@@ -1,4 +1,12 @@
-import { type ContentBlock, type SessionEntity, type SessionState, type ToolCallEntity } from "../session/state";
+import {
+  type ContentBlock,
+  type SessionEntity,
+  type SessionState,
+  type TerminalState,
+  type ToolCallEntity,
+  classifyToolContent,
+  decodeTerminalOutput,
+} from "../session/state";
 import { strings } from "../i18n";
 import { exportTextOf } from "./message-text";
 
@@ -16,10 +24,12 @@ function isUserMessage(entity: SessionEntity): entity is Extract<SessionEntity, 
 }
 
 /** A tool call's text output, including diffs and terminal content. */
-function toolCallMarkdown(entity: ToolCallEntity): string {
+function toolCallMarkdown(entity: ToolCallEntity, terminals: Record<string, TerminalState> = {}): string {
   const parts: string[] = [];
-  for (const block of entity.content) {
-    if (block.type === "diff") {
+  for (const item of entity.content) {
+    const classified = classifyToolContent(item);
+    if (classified.kind === "diff") {
+      const block = classified.item;
       const patch = (block.patch as { text?: unknown } | null | undefined)?.text;
       if (typeof patch === "string" && patch.trim()) {
         parts.push(`\`\`\`diff\n${patch.replace(/\s+$/, "")}\n\`\`\``);
@@ -37,11 +47,19 @@ function toolCallMarkdown(entity: ToolCallEntity): string {
       if (files.length > 0) parts.push(files.map((file) => `- ${file}`).join("\n"));
       continue;
     }
-    if (block.type === "terminal" && typeof block.text === "string" && block.text.trim()) {
-      parts.push(`\`\`\`\n${block.text.replace(/\s+$/, "")}\n\`\`\``);
+    if (classified.kind === "terminal") {
+      const output = decodeTerminalOutput(terminals[classified.terminalId]);
+      if (output.trim()) {
+        parts.push(`\`\`\`\n${output.replace(/\s+$/, "")}\n\`\`\``);
+      }
       continue;
     }
-    if (typeof block.text === "string" && block.text.trim()) parts.push(block.text);
+    if (classified.kind === "content") {
+      const text = exportTextOf([classified.block]);
+      if (text.trim()) parts.push(text);
+      continue;
+    }
+    parts.push(`[${classified.type}]`);
   }
   return parts.join("\n\n");
 }
@@ -56,13 +74,13 @@ function userMessageMarkdown(content: ContentBlock[] | undefined, normalize?: (t
 }
 
 /** Markdown for one message or tool call. Returns an empty string for empty entities. */
-export function entityMarkdown(entity: SessionEntity): string {
+export function entityMarkdown(entity: SessionEntity, terminals: Record<string, TerminalState> = {}): string {
   if (entity.kind === "message") {
     if (entity.type === "agent_thought") return "";
     return exportTextOf(entity.content).trim();
   }
   if (entity.kind === "tool_call") {
-    const output = toolCallMarkdown(entity);
+    const output = toolCallMarkdown(entity, terminals);
     return output || `（${strings.tool.fallbackTitle}）`;
   }
   return "";
@@ -91,7 +109,7 @@ export function turnMarkdown(state: SessionState, userMessageId: string, meta: T
       if (entity.type === "agent_thought") continue;
       const text = entity.type === "user_message"
         ? userMessageMarkdown(entity.content, meta.normalizeLinks)
-        : entityMarkdown(entity);
+        : entityMarkdown(entity, state.terminals);
       if (!text) continue;
       const heading = entity.type === "user_message"
         ? strings.transcript.user
@@ -101,7 +119,7 @@ export function turnMarkdown(state: SessionState, userMessageId: string, meta: T
       parts.push(`## ${heading}\n\n${text}`);
     } else if (entity.kind === "tool_call") {
       const title = entity.title?.trim() || strings.tool.fallbackTitle;
-      parts.push(`### ${strings.transcript.tool(title)}\n\n${entityMarkdown(entity)}`);
+      parts.push(`### ${strings.transcript.tool(title)}\n\n${entityMarkdown(entity, state.terminals)}`);
     }
   }
   return parts.join("\n\n");
@@ -233,13 +251,13 @@ export function sessionToMarkdown(state: SessionState, meta: TranscriptMeta = {}
       }
     }
     if (entity.kind === "tool_call") {
-      const output = entityMarkdown(entity);
+      const output = entityMarkdown(entity, state.terminals);
       const heading = entity.title?.trim() || strings.tool.fallbackTitle;
       body.push(`### ${strings.transcript.tool(heading)}\n\n${output}`);
     } else if (entity.kind === "message" && entity.type !== "agent_thought") {
       const text = entity.type === "user_message"
         ? userMessageMarkdown(entity.content, meta.normalizeLinks)
-        : entityMarkdown(entity);
+        : entityMarkdown(entity, state.terminals);
       if (text) {
         const heading = entity.type === "user_message"
           ? strings.transcript.user

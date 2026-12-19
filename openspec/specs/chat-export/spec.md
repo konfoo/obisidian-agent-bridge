@@ -115,3 +115,23 @@ Markdown written to the vault SHALL use the same language as the interface for h
 
 - **WHEN** the interface is English and a conversation is exported
 - **THEN** the exported headings and attachment markers are English
+
+### Requirement: Exported tool output follows ACP v2 content and terminal state
+
+Markdown export SHALL unwrap standard ACP v2 `content` tool items and write their inner text. For terminal references, it SHALL write the decoded terminal output from the session's terminal state. Diff items SHALL keep their existing patch or changed-file export, and unknown tool content SHALL not break the export.
+
+#### Scenario: Standard content is exported as text
+- **WHEN** an exported tool call contains a standard `content` item with inner text
+- **THEN** the Markdown contains the inner text and does not contain `[content]`
+
+#### Scenario: Terminal output is exported decoded
+- **WHEN** an exported tool call references a terminal with decoded output
+- **THEN** the Markdown contains the decoded terminal text and not its base64 source
+
+#### Scenario: Export uses the latest terminal snapshot
+- **WHEN** a terminal output snapshot replaced earlier chunks before export
+- **THEN** the exported Markdown contains only the snapshot's decoded text
+
+#### Scenario: Unknown tool content does not break export
+- **WHEN** an exported tool call contains an unknown content type
+- **THEN** export still completes and includes the tool heading and other available output

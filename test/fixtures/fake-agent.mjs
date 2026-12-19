@@ -473,7 +473,11 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
     return { messageId };
   } else {
     update({ sessionUpdate: "tool_call_update", toolCallId: "c1", title: "echo hi", kind: "execute", status: "in_progress" });
-    update({ sessionUpdate: "tool_call_content_chunk", toolCallId: "c1", content: { type: "text", text: "hi" } });
+    update({
+      sessionUpdate: "tool_call_content_chunk",
+      toolCallId: "c1",
+      content: { type: "content", content: { type: "text", text: "hi" } },
+    });
     update({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" });
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "OK" } });
   }

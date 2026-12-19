@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { applySessionUpdate } from "../src/session/reducer";
 import { createSessionState, type SessionEntity } from "../src/session/state";
 import { sessionToMarkdown, turnMarkdown, turnRange } from "../src/ui/transcript";
 
@@ -30,7 +31,14 @@ describe("transcript markdown", () => {
     const state = stateWith([
       user("u1", "first"),
       agent("a1", "answer one"),
-      { kind: "tool_call", id: "t1", title: "Read file", content: [{ type: "text", text: "contents" }], raw: {}, rev: 1 },
+      {
+        kind: "tool_call",
+        id: "t1",
+        title: "Read file",
+        content: [{ type: "content", content: { type: "text", text: "contents" } }],
+        raw: {},
+        rev: 1,
+      },
       user("u2", "second"),
       agent("a2", "answer two"),
     ]);
@@ -190,5 +198,92 @@ describe("transcript markdown", () => {
       },
     ]);
     expect(turnMarkdown(state, "u1")).toContain("```diff\n--- a\n+++ b\n@@ -1 +1 @@\n-a\n+b\n```");
+  });
+
+  it("exports standard ACP v2 tool content unwrapped", () => {
+    const state = stateWith([
+      user("u1", "run"),
+      {
+        kind: "tool_call",
+        id: "t1",
+        title: "Read file",
+        content: [
+          { type: "content", content: { type: "text", text: "first line" } },
+          { type: "content", content: { type: "text", text: "\nsecond line" } },
+        ],
+        raw: {},
+        rev: 1,
+      },
+    ]);
+    const markdown = sessionToMarkdown(state);
+    expect(markdown).toContain("### Tool: Read file");
+    expect(markdown).toContain("first line");
+    expect(markdown).toContain("second line");
+    expect(markdown).not.toContain("[content]");
+    expect(turnMarkdown(state, "u1")).toContain("first line");
+    expect(turnMarkdown(state, "u1")).toContain("second line");
+  });
+
+  it("exports unknown tool content without breaking export", () => {
+    const state = stateWith([
+      user("u1", "run"),
+      {
+        kind: "tool_call",
+        id: "t1",
+        title: "Custom tool",
+        content: [
+          { type: "_custom", payload: { secret: "raw-json" } },
+          { type: "content", content: { type: "text", text: "visible output" } },
+        ],
+        raw: {},
+        rev: 1,
+      },
+    ]);
+    const markdown = sessionToMarkdown(state);
+    expect(markdown).toContain("### Tool: Custom tool");
+    expect(markdown).toContain("visible output");
+    expect(markdown).not.toContain("raw-json");
+  });
+
+  it("exports decoded terminal output and the latest snapshot", () => {
+    const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64");
+    let state = stateWith([
+      user("u1", "run tests"),
+      {
+        kind: "tool_call",
+        id: "t1",
+        title: "Run tests",
+        status: "completed",
+        content: [{ type: "terminal", terminalId: "term-1" }],
+        raw: {},
+        rev: 1,
+      },
+    ]);
+    state = applySessionUpdate(state, {
+      sessionUpdate: "terminal_update",
+      terminalId: "term-1",
+      command: "npm test",
+      cwd: "/workspace/demo",
+    });
+    state = applySessionUpdate(state, {
+      sessionUpdate: "terminal_output_chunk",
+      terminalId: "term-1",
+      data: b64("old line\n"),
+    });
+    state = applySessionUpdate(state, {
+      sessionUpdate: "terminal_update",
+      terminalId: "term-1",
+      output: { data: b64("café snapshot\n") },
+      exitStatus: { exitCode: 0 },
+    });
+
+    const turn = turnMarkdown(state, "u1");
+    const exported = sessionToMarkdown(state);
+    expect(turn).toContain("café snapshot");
+    expect(turn).not.toContain("old line");
+    expect(turn).not.toContain(b64("café snapshot\n"));
+    expect(exported).toContain("café snapshot");
+    expect(exported).not.toContain("old line");
+    expect(exported).not.toContain(b64("café snapshot\n"));
   });
 });

@@ -577,3 +577,99 @@ A chat session SHALL use the configured working folder as its cwd. The vault roo
 #### Scenario: Chat reconnects or restores a session
 - **WHEN** the current or historical session is resumed
 - **THEN** the resumed session keeps the working directory, additional directories, and workspace instructions
+
+### Requirement: Tool call content follows ACP v2 variants
+
+The chat SHALL store tool output as ACP v2 `ToolCallContent` items. A standard `content` item SHALL be unwrapped to its inner content block for display, diff and terminal items SHALL remain distinct, and unknown content types SHALL be preserved and shown as a generic placeholder rather than raw protocol data.
+
+#### Scenario: Standard content renders its inner block
+- **WHEN** a tool call receives `{ type: "content", content: { type: "text", text: "hello" } }`
+- **THEN** the chat shows `hello` as the tool output and does not show `[content]`
+
+#### Scenario: Content chunks append to the tool call
+- **WHEN** two `tool_call_content_chunk` updates arrive for the same tool call with standard content items
+- **THEN** the chat shows the inner text of both items in arrival order
+
+#### Scenario: A concrete content array replaces previous output
+- **WHEN** a `tool_call_update` carries a `content` array after earlier chunks
+- **THEN** the chat shows only the new array's content
+
+#### Scenario: Empty or null content clears output
+- **WHEN** a `tool_call_update` sets `content` to `[]` or `null`
+- **THEN** the chat clears the tool call's previous output while keeping its title and status
+
+#### Scenario: Omitted content leaves output unchanged
+- **WHEN** a `tool_call_update` omits `content`
+- **THEN** the chat keeps the previously shown tool output
+
+#### Scenario: Unknown content type is shown generically
+- **WHEN** a tool call carries a custom content type such as `_custom`
+- **THEN** the raw item remains stored and the chat shows a generic placeholder instead of its serialized JSON
+
+### Requirement: Tool call status follows ACP v2 defaults
+
+A new tool call SHALL start with the `pending` status. An omitted status SHALL keep the previous status, `null` SHALL reset the status to `pending`, a concrete string SHALL replace it, and an unrecognized status SHALL be presented as in progress.
+
+#### Scenario: A new tool call defaults to pending
+- **WHEN** a tool call first appears without a `status`
+- **THEN** the chat labels it with the pending status and shows the pending treatment
+
+#### Scenario: Omitted status is unchanged
+- **WHEN** a tool call is `in_progress` and a later update omits `status`
+- **THEN** the tool call remains `in_progress`
+
+#### Scenario: Null status resets to pending
+- **WHEN** a `tool_call_update` sets `status` to `null`
+- **THEN** the tool call status becomes `pending`
+
+#### Scenario: Unrecognized status is treated as in progress
+- **WHEN** a tool call reports a status outside the standard ACP statuses
+- **THEN** the chat shows the in-progress label and indicator
+
+### Requirement: Full message content updates clear on null
+
+A full user, agent, thought, or inter-session message update SHALL replace content when an array is provided, SHALL leave content unchanged when `content` is omitted, and SHALL clear content when `content` is `null`.
+
+#### Scenario: Null clears message content
+- **WHEN** a full message update sets `content` to `null`
+- **THEN** the stored message content becomes empty
+
+#### Scenario: Omitted content is unchanged
+- **WHEN** a full message update omits `content`
+- **THEN** the stored message content stays unchanged
+
+#### Scenario: A content array replaces existing content
+- **WHEN** a full message update provides a content array
+- **THEN** the stored message content is replaced by that array
+
+### Requirement: Terminal output follows ACP v2 byte updates
+
+Terminal output SHALL be built from ACP v2 base64-encoded bytes. Each `terminal_output_chunk.data` SHALL be decoded independently and appended as bytes. A concrete `terminal_update.output` snapshot SHALL replace prior output bytes, `null` SHALL clear output, and omitted output SHALL leave it unchanged. Chat display SHALL render the decoded bytes.
+
+#### Scenario: Base64 output chunks are decoded and appended
+- **WHEN** a terminal receives two `terminal_output_chunk` updates with separately base64-encoded data
+- **THEN** the terminal displays the decoded bytes in arrival order
+
+#### Scenario: A character split across output chunks remains intact
+- **WHEN** one multi-byte character is split across two terminal output chunks
+- **THEN** the terminal displays the complete character after both chunks arrive
+
+#### Scenario: A snapshot replaces accumulated output
+- **WHEN** a `terminal_update` provides an `output` snapshot after earlier chunks
+- **THEN** the terminal displays only the snapshot's decoded bytes
+
+#### Scenario: Null snapshot clears terminal output
+- **WHEN** a `terminal_update` sets `output` to `null`
+- **THEN** the terminal output becomes empty
+
+#### Scenario: Omitted snapshot leaves terminal output unchanged
+- **WHEN** a `terminal_update` omits `output`
+- **THEN** the terminal keeps its previously accumulated output
+
+#### Scenario: Terminal update clears fields with null
+- **WHEN** a `terminal_update` sets `command`, `cwd`, or `exitStatus` to `null`
+- **THEN** the corresponding stored value is cleared
+
+#### Scenario: Terminal update keeps omitted fields
+- **WHEN** a `terminal_update` omits `command`, `cwd`, or `exitStatus`
+- **THEN** the corresponding stored value is unchanged

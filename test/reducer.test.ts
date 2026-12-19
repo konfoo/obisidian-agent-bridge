@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applySessionUpdate } from "../src/session/reducer";
-import { createSessionState, entityKey, forkCursorBefore, skillEntriesOf, skillLabel, slashCommandsOf, textOf } from "../src/session/state";
+import { createSessionState, effectiveToolStatus, entityKey, forkCursorBefore, skillEntriesOf, skillLabel, slashCommandsOf, textOf, type SessionEntity, type ToolCallEntity } from "../src/session/state";
+import { toolContentTextOf } from "../src/ui/message-text";
 
 const chunk = (sessionUpdate: string, rest: Record<string, unknown>) => ({ sessionUpdate, ...rest });
 
@@ -76,14 +77,196 @@ describe("session reducer", () => {
   });
 });
 
+describe("ACP v2 tool content", () => {
+  const tool = (state: ReturnType<typeof createSessionState>, id = "t1") =>
+    state.entities.find((entity): entity is ToolCallEntity => entity.kind === "tool_call" && entity.id === id);
+  const standard = (text: string) => ({ type: "content", content: { type: "text", text } });
+
+  it("unwraps standard content items for display", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("tool_call_update", {
+      toolCallId: "t1",
+      title: "Read",
+      status: "in_progress",
+      content: [standard("hello")],
+    }));
+    const entity = tool(state);
+    expect(entity?.content).toEqual([standard("hello")]);
+    expect(toolContentTextOf(entity?.content)).toBe("hello");
+    expect(toolContentTextOf(entity?.content)).not.toContain("[content]");
+  });
+
+  it("appends content chunks in arrival order", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "t1", title: "Read", status: "in_progress" }));
+    state = applySessionUpdate(state, chunk("tool_call_content_chunk", { toolCallId: "t1", content: standard("first") }));
+    state = applySessionUpdate(state, chunk("tool_call_content_chunk", { toolCallId: "t1", content: standard(" second") }));
+    const entity = tool(state);
+    expect(entity?.content).toEqual([standard("first"), standard(" second")]);
+    expect(toolContentTextOf(entity?.content)).toBe("first second");
+  });
+
+  it("replaces tool content with a concrete array and clears it on null or empty", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "t1", title: "Read", status: "in_progress" }));
+    state = applySessionUpdate(state, chunk("tool_call_content_chunk", { toolCallId: "t1", content: standard("old") }));
+    state = applySessionUpdate(state, chunk("tool_call_update", {
+      toolCallId: "t1",
+      status: "completed",
+      content: [standard("new")],
+    }));
+    expect(tool(state)?.content).toEqual([standard("new")]);
+    expect(tool(state)).toMatchObject({ title: "Read", status: "completed" });
+
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "t1", content: null }));
+    expect(tool(state)?.content).toEqual([]);
+    expect(tool(state)).toMatchObject({ title: "Read", status: "completed" });
+
+    state = applySessionUpdate(state, chunk("tool_call_content_chunk", { toolCallId: "t1", content: standard("again") }));
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "t1", content: [] }));
+    expect(tool(state)?.content).toEqual([]);
+  });
+
+  it("keeps tool content when content is omitted", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("tool_call_content_chunk", { toolCallId: "t1", content: standard("keep") }));
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "t1", status: "completed" }));
+    expect(tool(state)?.content).toEqual([standard("keep")]);
+    expect(toolContentTextOf(tool(state)?.content)).toBe("keep");
+  });
+
+  it("preserves unknown tool content and shows a generic placeholder", () => {
+    let state = createSessionState("s1");
+    const custom = { type: "_custom", payload: { secret: "raw-json" } };
+    state = applySessionUpdate(state, chunk("tool_call_update", {
+      toolCallId: "t1",
+      content: [standard("visible "), custom],
+    }));
+    expect(tool(state)?.content).toEqual([standard("visible "), custom]);
+    const text = toolContentTextOf(tool(state)?.content);
+    expect(text).toBe("visible [_custom]");
+    expect(text).not.toContain("raw-json");
+    expect(text).not.toContain("{");
+  });
+});
+
+describe("ACP v2 tool status", () => {
+  const tool = (state: ReturnType<typeof createSessionState>) =>
+    state.entities.find((entity): entity is ToolCallEntity => entity.kind === "tool_call" && entity.id === "t1");
+
+  it("defaults new tool calls to pending", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "t1", title: "Read" }));
+    expect(tool(state)?.status).toBe("pending");
+    expect(effectiveToolStatus(tool(state)?.status)).toBe("pending");
+  });
+
+  it("keeps omitted status and resets null status to pending", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "t1", status: "in_progress" }));
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "t1", title: "Read" }));
+    expect(tool(state)?.status).toBe("in_progress");
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "t1", status: null }));
+    expect(tool(state)?.status).toBe("pending");
+  });
+
+  it("keeps an unrecognized status stored but treats it as in progress", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "t1", status: "mystery" }));
+    expect(tool(state)?.status).toBe("mystery");
+    expect(effectiveToolStatus(tool(state)?.status)).toBe("in_progress");
+  });
+});
+
+describe("ACP v2 full message content", () => {
+  const contentOf = (entity: SessionEntity | undefined) => entity?.kind === "message" ? entity.content : undefined;
+  for (const kind of ["user_message", "agent_message", "agent_thought", "session_message"]) {
+    it(`clears ${kind} content on null, keeps omitted content, and replaces concrete content`, () => {
+      let state = createSessionState("s1");
+      state = applySessionUpdate(state, chunk(`${kind}_chunk`, { messageId: "m1", content: { type: "text", text: "a" } }));
+      state = applySessionUpdate(state, chunk(kind, { messageId: "m1" }));
+      expect(textOf(contentOf(state.entities[0]))).toBe("a");
+      state = applySessionUpdate(state, chunk(kind, { messageId: "m1", content: [{ type: "text", text: "b" }] }));
+      expect(textOf(contentOf(state.entities[0]))).toBe("b");
+      state = applySessionUpdate(state, chunk(kind, { messageId: "m1", content: null }));
+      expect(contentOf(state.entities[0])).toEqual([]);
+    });
+  }
+});
+
 describe("terminals", () => {
-  it("collects terminal output and exit status", () => {
+  const b64 = (value: string | Uint8Array) => Buffer.from(value).toString("base64");
+  const decoded = (output: Uint8Array) => new TextDecoder().decode(output);
+  const terminal = (state: ReturnType<typeof createSessionState>, id = "t1") => state.terminals[id];
+
+  it("decodes independently base64-encoded output chunks and appends their bytes", () => {
     let state = createSessionState("s1");
     state = applySessionUpdate(state, { sessionUpdate: "terminal_update", terminalId: "t1", command: "ls", cwd: "/tmp" });
-    state = applySessionUpdate(state, { sessionUpdate: "terminal_output_chunk", terminalId: "t1", data: "a.txt\n" });
-    state = applySessionUpdate(state, { sessionUpdate: "terminal_output_chunk", terminalId: "t1", data: "b.txt\n" });
+    state = applySessionUpdate(state, { sessionUpdate: "terminal_output_chunk", terminalId: "t1", data: b64("a.txt\n") });
+    state = applySessionUpdate(state, { sessionUpdate: "terminal_output_chunk", terminalId: "t1", data: b64("b.txt\n") });
     state = applySessionUpdate(state, { sessionUpdate: "terminal_update", terminalId: "t1", exitStatus: { exitCode: 0 } });
-    expect(state.terminals.t1).toMatchObject({ command: "ls", cwd: "/tmp", output: "a.txt\nb.txt\n", exitStatus: { exitCode: 0 } });
+    const current = terminal(state);
+    expect(current).toMatchObject({ command: "ls", cwd: "/tmp", exitStatus: { exitCode: 0 } });
+    expect(current?.output).toBeInstanceOf(Uint8Array);
+    expect(decoded(current!.output)).toBe("a.txt\nb.txt\n");
+  });
+
+  it("keeps a UTF-8 character split across chunks intact", () => {
+    const bytes = Buffer.from("café\n", "utf8");
+    const split = bytes.indexOf(0xc3) + 1;
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, {
+      sessionUpdate: "terminal_output_chunk",
+      terminalId: "t1",
+      data: bytes.subarray(0, split).toString("base64"),
+    });
+    state = applySessionUpdate(state, {
+      sessionUpdate: "terminal_output_chunk",
+      terminalId: "t1",
+      data: bytes.subarray(split).toString("base64"),
+    });
+    expect(decoded(terminal(state)!.output)).toBe("café\n");
+  });
+
+  it("replaces accumulated bytes with an output snapshot and clears on null", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, { sessionUpdate: "terminal_output_chunk", terminalId: "t1", data: b64("old\n") });
+    state = applySessionUpdate(state, {
+      sessionUpdate: "terminal_update",
+      terminalId: "t1",
+      output: { data: b64("snapshot\n") },
+    });
+    expect(decoded(terminal(state)!.output)).toBe("snapshot\n");
+
+    state = applySessionUpdate(state, { sessionUpdate: "terminal_update", terminalId: "t1", command: "pwd" });
+    expect(decoded(terminal(state)!.output)).toBe("snapshot\n");
+
+    state = applySessionUpdate(state, { sessionUpdate: "terminal_update", terminalId: "t1", output: null });
+    expect(terminal(state)?.output).toEqual(new Uint8Array());
+  });
+
+  it("clears fields on null and keeps omitted fields", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, {
+      sessionUpdate: "terminal_update",
+      terminalId: "t1",
+      command: "ls",
+      cwd: "/tmp",
+      exitStatus: { exitCode: 0 },
+    });
+    state = applySessionUpdate(state, { sessionUpdate: "terminal_update", terminalId: "t1", command: "pwd" });
+    expect(terminal(state)).toMatchObject({ command: "pwd", cwd: "/tmp", exitStatus: { exitCode: 0 } });
+
+    state = applySessionUpdate(state, {
+      sessionUpdate: "terminal_update",
+      terminalId: "t1",
+      command: null,
+      cwd: null,
+      exitStatus: null,
+    });
+    expect(terminal(state)?.command).toBeUndefined();
+    expect(terminal(state)?.cwd).toBeUndefined();
+    expect(terminal(state)?.exitStatus).toBeUndefined();
   });
 });
 

@@ -4,8 +4,12 @@ import {
   type SessionEntity,
   type SessionState,
   type SessionUpdate,
+  type TerminalState,
+  type ToolCallContent,
   type ToolCallEntity,
   addTokenUsage,
+  appendBytes,
+  decodeBase64Bytes,
   toArray,
   toSessionConfigOptions,
   toSessionCost,
@@ -18,8 +22,10 @@ import {
  *
  * Rules implemented (ACP v2 prompt lifecycle):
  * - Entities are keyed by type + id. A chunk for an unknown id creates the entity.
- * - Message chunks append; a full message update replaces the content when `content`
- *   is given, and leaves it unchanged when omitted or `null`.
+ * - Message chunks append; a full message update replaces the content when an
+ *   array is given, leaves it unchanged when omitted, and clears it on `null`.
+ * - New tool calls default to `pending`; omitted fields keep their previous value
+ *   and `null` clears/resets handled fields. Tool content uses `ToolCallContent`.
  * - The first update for an id fixes its timeline position; later updates patch in place.
  * - `plan_removed` for an unknown plan is ignored (handled as unknown variant: dropped).
  */
@@ -42,9 +48,9 @@ export function applySessionUpdate(state: SessionState, update: SessionUpdate): 
     case "session_message": {
       const content = update.content as ContentBlock[] | ContentBlock | null | undefined;
       return patchMessage(state, kind, String(update.messageId), (m) =>
-        content === undefined || content === null
+        content === undefined
           ? { ...m, rev: m.rev + 1 }
-          : { ...m, content: toArray(content), rev: m.rev + 1 },
+          : { ...m, content: content === null ? [] : toArray(content), rev: m.rev + 1 },
       );
     }
 
@@ -58,20 +64,26 @@ export function applySessionUpdate(state: SessionState, update: SessionUpdate): 
           if (value !== undefined) merged[key] = value === null ? undefined : value;
         }
         const next: ToolCallEntity = { ...t, raw: merged, rev: t.rev + 1 };
-        if ("status" in update) next.status = update.status === null || update.status === undefined ? undefined : String(update.status);
+        if (update.status === null) next.status = "pending";
+        else if (typeof update.status === "string") next.status = update.status;
         if ("title" in update) next.title = typeof update.title === "string" ? update.title : undefined;
         if ("kind" in update) next.toolKind = typeof update.kind === "string" ? update.kind : undefined;
-        if (update.content !== undefined && update.content !== null) next.content = toArray<ContentBlock>(update.content as ContentBlock[]);
+        if (update.content === null) next.content = [];
+        else if (Array.isArray(update.content)) next.content = update.content as ToolCallContent[];
         return next;
       });
     }
 
-    case "tool_call_content_chunk":
+    case "tool_call_content_chunk": {
+      const item = update.content;
       return patchToolCall(state, String(update.toolCallId), (t) => ({
         ...t,
-        content: [...t.content, ...toArray<ContentBlock>(update.content as ContentBlock)],
+        content: typeof item === "object" && item !== null && !Array.isArray(item)
+          ? [...t.content, item as ToolCallContent]
+          : t.content,
         rev: t.rev + 1,
       }));
+    }
 
     case "state_update": {
       const wasActive = state.foreground === "running" || state.foreground === "requires_action";
@@ -137,12 +149,27 @@ export function applySessionUpdate(state: SessionState, update: SessionUpdate): 
     case "terminal_update": {
       const id = String(update.terminalId);
       const current = state.terminals[id];
-      const terminal = {
+      let output = current?.output ?? new Uint8Array();
+      if (update.output === null) {
+        output = new Uint8Array();
+      } else if (typeof update.output === "object") {
+        output = decodeBase64Bytes((update.output as { data?: unknown }).data);
+      }
+      const command = update.command === null
+        ? undefined
+        : typeof update.command === "string" ? update.command : current?.command;
+      const cwd = update.cwd === null
+        ? undefined
+        : typeof update.cwd === "string" ? update.cwd : current?.cwd;
+      const exitStatus = update.exitStatus === null
+        ? undefined
+        : update.exitStatus !== undefined ? update.exitStatus : current?.exitStatus;
+      const terminal: TerminalState = {
         id,
-        command: typeof update.command === "string" ? update.command : current?.command,
-        cwd: typeof update.cwd === "string" ? update.cwd : current?.cwd,
-        output: current?.output ?? "",
-        exitStatus: "exitStatus" in update ? update.exitStatus : current?.exitStatus,
+        ...(command !== undefined ? { command } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
+        output,
+        ...(exitStatus !== undefined ? { exitStatus } : {}),
         rev: (current?.rev ?? 0) + 1,
       };
       return { ...state, terminals: { ...state.terminals, [id]: terminal }, rev: state.rev + 1 };
@@ -150,11 +177,11 @@ export function applySessionUpdate(state: SessionState, update: SessionUpdate): 
 
     case "terminal_output_chunk": {
       const id = String(update.terminalId);
-      const current = state.terminals[id] ?? { id, output: "", rev: 0 };
-      const data = typeof update.data === "string" ? update.data : "";
+      const current = state.terminals[id] ?? { id, output: new Uint8Array(), rev: 0 };
+      const output = appendBytes(current.output, decodeBase64Bytes(update.data));
       return {
         ...state,
-        terminals: { ...state.terminals, [id]: { ...current, output: current.output + data, rev: current.rev + 1 } },
+        terminals: { ...state.terminals, [id]: { ...current, output, rev: current.rev + 1 } },
         rev: state.rev + 1,
       };
     }
@@ -227,7 +254,7 @@ function patchMessage(state: SessionState, type: string, id: string, patch: (m: 
 function patchToolCall(state: SessionState, id: string, patch: (t: ToolCallEntity) => ToolCallEntity): SessionState {
   const index = state.entities.findIndex((e) => e.kind === "tool_call" && e.id === id);
   if (index < 0) {
-    const created = patch({ kind: "tool_call", id, content: [], raw: {}, rev: 0 });
+    const created = patch({ kind: "tool_call", id, status: "pending", content: [], raw: {}, rev: 0 });
     return bump(state, [...state.entities, created]);
   }
   const entities = state.entities.slice();

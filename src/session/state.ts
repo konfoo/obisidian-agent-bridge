@@ -10,6 +10,40 @@ export interface ContentBlock {
   [key: string]: unknown;
 }
 
+/**
+ * One item of a tool call's ACP v2 `content` array. Standard content is
+ * wrapped as `{ type: "content", content: ContentBlock }`; diff, terminal,
+ * session and custom variants keep their raw payload.
+ */
+export interface ToolCallContent {
+  type: string;
+  [key: string]: unknown;
+}
+
+/** Outcome of interpreting one `ToolCallContent` item without normalizing it. */
+export type ToolCallContentKind =
+  | { kind: "content"; item: ToolCallContent; block: ContentBlock }
+  | { kind: "diff"; item: ToolCallContent }
+  | { kind: "terminal"; item: ToolCallContent; terminalId: string }
+  | { kind: "unknown"; item: ToolCallContent; type: string };
+
+export function classifyToolContent(item: ToolCallContent): ToolCallContentKind {
+  if (
+    item.type === "content"
+    && typeof item.content === "object"
+    && item.content !== null
+    && !Array.isArray(item.content)
+    && typeof (item.content as { type?: unknown }).type === "string"
+  ) {
+    return { kind: "content", item, block: item.content as ContentBlock };
+  }
+  if (item.type === "diff") return { kind: "diff", item };
+  if (item.type === "terminal" && typeof item.terminalId === "string") {
+    return { kind: "terminal", item, terminalId: item.terminalId };
+  }
+  return { kind: "unknown", item, type: typeof item.type === "string" && item.type ? item.type : "unknown" };
+}
+
 /** One `session/update` notification payload (`params.update`). */
 export interface SessionUpdate {
   sessionUpdate: string;
@@ -32,7 +66,7 @@ export interface ToolCallEntity {
   status?: string;
   title?: string;
   toolKind?: string;
-  content: ContentBlock[];
+  content: ToolCallContent[];
   /** Merged fields of every update so far (rawInput, locations, diff, ...). */
   raw: Record<string, unknown>;
   rev: number;
@@ -299,9 +333,53 @@ export interface TerminalState {
   id: string;
   command?: string;
   cwd?: string;
-  output: string;
+  /** Raw output bytes; `terminal_output_chunk` appends decoded bytes. */
+  output: Uint8Array;
   exitStatus?: unknown;
   rev: number;
+}
+
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/** Best-effort base64 decode that never throws and tolerates malformed input. */
+export function decodeBase64Bytes(data: unknown): Uint8Array {
+  if (typeof data !== "string" || data.length === 0) return new Uint8Array();
+  const bytes: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (const char of data) {
+    if (char === "=") break;
+    let value = BASE64_ALPHABET.indexOf(char);
+    if (value < 0) {
+      if (char === "-") value = 62;
+      else if (char === "_") value = 63;
+      else continue;
+    }
+    buffer = (buffer << 6) | value;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((buffer >> bits) & 0xff);
+      buffer &= (1 << bits) - 1;
+    }
+  }
+  return Uint8Array.from(bytes);
+}
+
+/** Concatenate decoded byte chunks without mutating either buffer. */
+export function appendBytes(current: Uint8Array, addition: Uint8Array): Uint8Array {
+  if (addition.length === 0) return current;
+  const next = new Uint8Array(current.length + addition.length);
+  next.set(current, 0);
+  next.set(addition, current.length);
+  return next;
+}
+
+const utf8Decoder = new TextDecoder();
+
+/** Decode terminal output bytes for display or export. */
+export function decodeTerminalOutput(terminal: TerminalState | undefined): string {
+  return terminal ? utf8Decoder.decode(terminal.output) : "";
 }
 
 export interface SessionNotice {
@@ -360,6 +438,14 @@ export function forkCursorBefore(state: SessionState | undefined, messageId: str
   return Object.values(state.cursors).find(
     (cursor) => cursor.canFork && cursor.messageId === messageId && (cursor.position === undefined || cursor.position === "before"),
   );
+}
+
+const KNOWN_TOOL_STATUSES = new Set(["pending", "in_progress", "paused", "completed", "failed", "cancelled"]);
+
+/** Display status for a tool call: omitted defaults to pending, unknown means running. */
+export function effectiveToolStatus(status: string | undefined): string {
+  if (status === undefined) return "pending";
+  return KNOWN_TOOL_STATUSES.has(status) ? status : "in_progress";
 }
 
 export function entityKey(entity: SessionEntity): string {
