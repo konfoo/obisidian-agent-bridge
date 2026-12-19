@@ -276,9 +276,46 @@ export class ChatController {
   /** Stops a subagent's current work. Returns false when the child cannot be cancelled. */
   async cancelSubagent(sessionId: string): Promise<boolean> {
     const record = this.subagents.get(sessionId);
-    if (!record?.canCancel || !this.agent) return false;
+    const active = record?.foreground === "running" || record?.foreground === "requires_action";
+    if (!record?.canCancel || !active || !this.agent) return false;
     try {
       await this.agent.cancel(sessionId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Requests cancellation of a listed background terminal without optimistic completion. */
+  async cancelBackgroundTerminal(terminalId: string): Promise<boolean> {
+    const session = this.snapshot.session;
+    const terminal = session?.terminals[terminalId];
+    const listed = session?.background?.some((entry) =>
+      entry.type === "terminal" && entry.terminalId === terminalId);
+    if (!session || !this.agent || !listed || !terminal?.canCancel || terminal.exitStatus !== undefined) {
+      return false;
+    }
+    try {
+      await this.agent.cancelTerminal(session.sessionId, terminalId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Requests cancellation of a listed background tool call without optimistic completion. */
+  async cancelBackgroundToolCall(toolCallId: string): Promise<boolean> {
+    const session = this.snapshot.session;
+    if (!session || !this.agent) return false;
+    const listed = session.background?.some((entry) =>
+      entry.type === "tool_call" && entry.toolCallId === toolCallId);
+    const tool = [...session.entities].reverse().find((entity) =>
+      entity.kind === "tool_call" && entity.id === toolCallId);
+    const active = tool?.kind === "tool_call"
+      && (tool.status === "pending" || tool.status === "in_progress" || tool.status === "paused");
+    if (!listed || !active || !tool.canCancel) return false;
+    try {
+      await this.agent.cancelToolCall(session.sessionId, toolCallId);
       return true;
     } catch {
       return false;

@@ -193,6 +193,26 @@ export const ja: StringCatalog = {
     unsupported: "このエージェントはスキルの指定に対応していません。",
     singleOnly: "このエージェントは1つのスキルだけ指定できます。",
   },
+  background: {
+    heading: "バックグラウンド作業",
+    kinds: {
+      terminal: "ターミナル",
+      toolCall: "ツール呼び出し",
+      subagent: "サブエージェント",
+      unknown: "その他の作業",
+    },
+    status: {
+      running: "実行中",
+    },
+    unknownLabel: "不明な作業",
+    fallback: {
+      terminal: "ターミナル",
+      toolCall: "ツール呼び出し",
+      subagent: "サブエージェント",
+    },
+    cancel: "キャンセル",
+    cancelLabel: (label: string): string => `${label} をキャンセル`,
+  },
   subagents: {
     heading: (count: number): string => `サブエージェント（${count}）`,
     running: "実行中",

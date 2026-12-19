@@ -67,6 +67,8 @@ export interface ToolCallEntity {
   title?: string;
   toolKind?: string;
   content: ToolCallContent[];
+  /** The agent advertised ACP v2 cancellation for this tool call. */
+  canCancel: boolean;
   /** Merged fields of every update so far (rawInput, locations, diff, ...). */
   raw: Record<string, unknown>;
   rev: number;
@@ -336,6 +338,8 @@ export interface TerminalState {
   /** Raw output bytes; `terminal_output_chunk` appends decoded bytes. */
   output: Uint8Array;
   exitStatus?: unknown;
+  /** The agent advertised ACP v2 cancellation for this terminal. */
+  canCancel: boolean;
   rev: number;
 }
 

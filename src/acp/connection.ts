@@ -158,6 +158,10 @@ export interface AgentApi {
   prompt(params: { sessionId: string; prompt: ContentBlock[]; idempotencyKey: string }): Promise<{ messageId: string }>;
   steer(params: { sessionId: string; prompt: ContentBlock[] }): Promise<{ outcome?: string; reason?: string }>;
   cancel(sessionId: string): Promise<void>;
+  /** Requests cancellation of a background tool call; acceptance does not confirm completion. */
+  cancelToolCall(sessionId: string, toolCallId: string): Promise<void>;
+  /** Requests cancellation of a background terminal; acceptance does not confirm completion. */
+  cancelTerminal(sessionId: string, terminalId: string): Promise<void>;
   closeSession(sessionId: string): Promise<void>;
   dispose(): void;
 }
@@ -510,6 +514,14 @@ export class AgentConnection implements AgentApi {
 
   async cancel(sessionId: string): Promise<void> {
     await this.agent.notify(acp.methods.agent.session.cancel, { sessionId });
+  }
+
+  async cancelToolCall(sessionId: string, toolCallId: string): Promise<void> {
+    await this.agent.request(acp.methods.agent.toolCall.cancel, { sessionId, toolCallId });
+  }
+
+  async cancelTerminal(sessionId: string, terminalId: string): Promise<void> {
+    await this.agent.request(acp.methods.agent.terminal.cancel, { sessionId, terminalId });
   }
 
   async closeSession(sessionId: string): Promise<void> {

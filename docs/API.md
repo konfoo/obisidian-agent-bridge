@@ -136,9 +136,12 @@ API task prompt.
   skill from that token. The API has no separate `skills` field, and the plugin
   does not send structured skill blocks.
 - **Progress**: task state reports `status`, `currentTool`, and `pending`. ACP
-  plan updates are not exposed as task progress. Callers that need step-level
-  progress should keep it in their own data, such as TaskNote frontmatter or a
-  checklist.
+  plan updates are not exposed as task progress. Background work reported by
+  ACP v2 is shown in the chat, but it is not task progress: background tool
+  calls are excluded from `currentTool`, and background work does not extend
+  task completion or add fields to task state/results. Callers that need
+  step-level or background progress should keep it in their own data, such as
+  TaskNote frontmatter or a checklist.
 
 ```ts
 await api.runTask({
@@ -280,13 +283,18 @@ Notifications are sent only when the state changes:
 Streaming assistant text and tool output chunks do not emit state changes. This
 keeps the API cheap for callers that display a status line or a small badge.
 
-`currentTool` describes the tool that is currently pending or in progress. It is
-cleared when the task finishes or no tool is active. `status: "waiting"` means
-the user must answer a permission or elicitation in the task's chat.
+`currentTool` describes the foreground tool that is currently pending or in
+progress. It is cleared when the task finishes or no foreground tool is active.
+Tool calls listed in ACP v2 background work are not reported as `currentTool`.
+`status: "waiting"` means the user must answer a permission or elicitation in
+the task's chat.
 
-ACP plan updates are not exposed by the task API. Use `status`, `currentTool`,
-and `pending` for runtime progress, and keep step-level progress in the calling
-plugin's own data.
+ACP plan updates are not exposed by the task API. Background work reported by
+ACP v2 is shown in the task's chat (with cancel controls only when advertised),
+but listing background work does not change task status or extend the foreground
+turn. Task state and results add no background fields. Use `status`,
+`currentTool`, and `pending` for runtime progress, and keep step-level or
+background progress in the calling plugin's own data.
 
 By default the API never approves permissions or answers questions by itself.
 Call `focus()` so the user can respond in the chat. With `approval: "auto"`,

@@ -33,6 +33,7 @@ describe("transcript markdown", () => {
       agent("a1", "answer one"),
       {
         kind: "tool_call",
+        canCancel: false,
         id: "t1",
         title: "Read file",
         content: [{ type: "content", content: { type: "text", text: "contents" } }],
@@ -190,6 +191,7 @@ describe("transcript markdown", () => {
       user("u1", "edit"),
       {
         kind: "tool_call",
+        canCancel: false,
         id: "t1",
         title: "apply_patch",
         content: [{ type: "diff", changes: [], patch: { format: "git", text: "--- a\n+++ b\n@@ -1 +1 @@\n-a\n+b" } }],
@@ -205,6 +207,7 @@ describe("transcript markdown", () => {
       user("u1", "run"),
       {
         kind: "tool_call",
+        canCancel: false,
         id: "t1",
         title: "Read file",
         content: [
@@ -229,6 +232,7 @@ describe("transcript markdown", () => {
       user("u1", "run"),
       {
         kind: "tool_call",
+        canCancel: false,
         id: "t1",
         title: "Custom tool",
         content: [
@@ -251,6 +255,7 @@ describe("transcript markdown", () => {
       user("u1", "run tests"),
       {
         kind: "tool_call",
+        canCancel: false,
         id: "t1",
         title: "Run tests",
         status: "completed",

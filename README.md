@@ -18,7 +18,7 @@ English | [日本語](README.ja.md)
 
 - **Task execution as an interface.** Start headless or tab tasks, subscribe to state, focus the conversation, and cancel. Built for other plugins.
 - **Steering in the cockpit.** While a task runs, users can add instructions to the active turn, queue them for the next turn, and see whether they were injected, sent as a new turn, or left unconfirmed.
-- **ACP v2-native detail.** Streaming, tool calls, diffs, permissions, questions, session config, history, and subagents—rendered in Obsidian.
+- **ACP v2-native detail.** Streaming, tool calls, diffs, permissions, questions, session config, history, background work, and subagents—rendered in Obsidian.
 - **Obsidian-native.** Notes, `[[links]]`, images, history, and Markdown export stay in the vault.
 - **Local-first.** The agent runs as a local process. No proxy or hosted service.
 
@@ -200,7 +200,7 @@ const task = await host?.api?.runTask({
 - `task.subscribe()` notifies only `status`, `currentTool`, and `pending` changes, not streaming text
 - `prompt` is passed to the agent as-is. API prompts do not resolve `[[...]]`. Include note content in the prompt or let the agent read a vault path; the vault root is added as an additional workspace directory when the agent supports it. Automatic attachment is only available through `context: hosting` in note buttons; the chat composer resolves `[[...]]`
 - Codex skills are invoked by including `$skill-name` in the prompt. The API has no `skills` field
-- ACP plan updates are not exposed in task state. Use `status` / `currentTool` / `pending` for progress, and manage step-level progress in the caller's task note
+- ACP plan updates are not exposed in task state. Background work reported by ACP v2 is shown in the chat and can be cancelled when advertised, but it is not task progress: background tool calls are excluded from `currentTool`, background work does not extend task completion, and task state/results contain no background fields. Use `status` / `currentTool` / `pending` for progress, and manage step-level or background progress in the caller's task note
 - When `status: "error"`, `failureReason` distinguishes the cause: `needs-input` (a question during auto approval), `permission-unavailable` (no `allow_once`), `agent-error`, `connection-lost`, or `unknown`. `completed` and `cancelled` do not include it
 - Read the result with `task.result` and cancel with `task.cancel()`
 - `owner` identifies tasks per caller plugin; `listTasks(owner)` and `cancelTasksByOwner(owner)` manage them

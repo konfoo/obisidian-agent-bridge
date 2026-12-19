@@ -38,7 +38,7 @@ const markdownReply = [
 // A test can make every new process fail immediately by creating this file.
 if (process.env.FAKE_AGENT_CRASH_FILE && existsSync(process.env.FAKE_AGENT_CRASH_FILE)) process.exit(6);
 
-const emptyState = () => ({ sessions: [], history: [], prompts: {}, titles: {}, sessionCwds: {}, configs: {}, nextSession: 1, nextMessage: 1 });
+const emptyState = () => ({ sessions: [], history: [], prompts: {}, titles: {}, sessionCwds: {}, configs: {}, cancelRequests: [], nextSession: 1, nextMessage: 1 });
 let state = emptyState();
 if (statePath && existsSync(statePath) && !forgetSessions) {
   try {
@@ -47,6 +47,7 @@ if (statePath && existsSync(statePath) && !forgetSessions) {
     state = emptyState();
   }
 }
+state.cancelRequests ??= [];
 const save = () => {
   if (statePath && !forgetSessions) writeFileSync(statePath, JSON.stringify(state));
 };
@@ -132,6 +133,7 @@ const applyInitialConfigOptions = (sessionId, entries) => {
 const app = acp.agent({ name: "fake-agent" });
 let running = false;
 let currentSession;
+let backgroundSnapshot;
 
 const send = (client, sessionId, update) => {
   state.history.push({ sessionId, update });
@@ -170,6 +172,7 @@ app.onRequest(acp.methods.agent.session.new, async (ctx) => {
   state.sessions.push(sessionId);
   state.sessionCwds[sessionId] = ctx.params.cwd;
   currentSession = sessionId;
+  backgroundSnapshot = undefined;
   state.configs[sessionId] = defaultConfigValues();
   applyInitialConfigOptions(sessionId, ctx.params.configOptions);
   save();
@@ -282,8 +285,33 @@ app.onRequest(acp.methods.agent.session.setConfigOption, (ctx) => {
 });
 
 app.onNotification(acp.methods.agent.session.cancel, (ctx) => {
+  const sessionId = ctx.params.sessionId;
+  state.cancelRequests.push({ method: "session/cancel", sessionId });
+  save();
+  // Background subagent cancellation is accepted without an automatic confirmation.
+  if (sessionId.startsWith("bg-sub")) return;
   running = false;
-  send(ctx.client, ctx.params.sessionId, { sessionUpdate: "state_update", state: "idle", stopReason: "cancelled" });
+  send(ctx.client, sessionId, { sessionUpdate: "state_update", state: "idle", stopReason: "cancelled" });
+});
+
+app.onRequest(acp.methods.agent.terminal.cancel, (ctx) => {
+  const { sessionId, terminalId } = ctx.params;
+  state.cancelRequests.push({ method: "terminal/cancel", sessionId, terminalId });
+  save();
+  if (terminalId === "bg-term-fail") {
+    throw new acp.RequestError(-32602, "Terminal cannot be cancelled", { terminalId });
+  }
+  return {};
+});
+
+app.onRequest(acp.methods.agent.toolCall.cancel, (ctx) => {
+  const { sessionId, toolCallId } = ctx.params;
+  state.cancelRequests.push({ method: "tool_call/cancel", sessionId, toolCallId });
+  save();
+  if (toolCallId === "bg-tool-fail") {
+    throw new acp.RequestError(-32602, "Tool call cannot be cancelled", { toolCallId });
+  }
+  return {};
 });
 
 app.onRequest(acp.methods.agent.session.close, () => ({}));
@@ -311,7 +339,7 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
     state.prompts[idempotencyKey] = messageId;
     save();
   }
-  update({ sessionUpdate: "state_update", state: "running" });
+  update({ sessionUpdate: "state_update", state: "running", ...(backgroundSnapshot !== undefined ? { background: backgroundSnapshot } : {}) });
   const priorTurns = state.history.filter(
     (entry) => entry.sessionId === sessionId && entry.update.sessionUpdate === "user_message_chunk",
   ).length;
@@ -445,8 +473,89 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
     save();
     update({ sessionUpdate: "config_option_update", configOptions: configOptionsFor(sessionId) });
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `collaboration=${values.collaboration_mode}` } });
+  } else if (message.startsWith("background")) {
+    const full = [
+      { type: "terminal", terminalId: "bg-term-1" },
+      { type: "tool_call", toolCallId: "bg-tool-1" },
+      { type: "subagent", sessionId: "bg-sub-1" },
+    ];
+    if (message === "background") {
+      update({ sessionUpdate: "tool_call_update", toolCallId: "bg-tool-1", title: "Index notes", kind: "search", status: "in_progress", capabilities: { cancel: {} } });
+      update({ sessionUpdate: "terminal_update", terminalId: "bg-term-1", command: "npm run watch", cwd: "/workspace/demo", capabilities: { cancel: {} } });
+      update({ sessionUpdate: "subagent_update", sessionId: "bg-sub-1", title: "Research agent", description: "Watches notes.", capabilities: { cancel: {} }, state: { state: "running" } });
+      backgroundSnapshot = full;
+      update({ sessionUpdate: "state_update", state: "running", background: backgroundSnapshot });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "background started" } });
+      setTimeout(() => {
+        void send(ctx.client, sessionId, { sessionUpdate: "tool_call_update", toolCallId: "bg-tool-1", title: "Index notes (updated)" });
+      }, 80);
+    } else if (message === "background-update") {
+      update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "background ongoing" } });
+    } else if (message === "background-shrink") {
+      backgroundSnapshot = full.slice(1);
+      update({ sessionUpdate: "state_update", state: "running", background: backgroundSnapshot });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "background updated" } });
+    } else if (message === "background-omit" || message === "background-null") {
+      backgroundSnapshot = undefined;
+      update({ sessionUpdate: "state_update", state: "running", ...(message === "background-null" ? { background: null } : {}) });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "background hidden" } });
+    } else if (message === "background-empty") {
+      backgroundSnapshot = [];
+      update({ sessionUpdate: "state_update", state: "running", background: [] });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "background cleared" } });
+    } else if (message === "background-fail") {
+      backgroundSnapshot = [
+        { type: "terminal", terminalId: "bg-term-fail" },
+        { type: "tool_call", toolCallId: "bg-tool-fail" },
+      ];
+      update({ sessionUpdate: "terminal_update", terminalId: "bg-term-fail", command: "Fail terminal", capabilities: { cancel: {} } });
+      update({ sessionUpdate: "tool_call_update", toolCallId: "bg-tool-fail", title: "Fail tool", status: "in_progress", capabilities: { cancel: {} } });
+      update({ sessionUpdate: "state_update", state: "running", background: backgroundSnapshot });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "background fail ready" } });
+    } else if (message.startsWith("background-capabilities-")) {
+      const step = message.slice("background-capabilities-".length);
+      backgroundSnapshot = [
+        { type: "terminal", terminalId: "bg-term-cap" },
+        { type: "tool_call", toolCallId: "bg-tool-cap" },
+        { type: "subagent", sessionId: "bg-sub-cap" },
+      ];
+      if (step === "init" || step === "restore") {
+        update({ sessionUpdate: "terminal_update", terminalId: "bg-term-cap", command: "Capable terminal", capabilities: { cancel: {} } });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "bg-tool-cap", title: "Capable tool", status: "in_progress", capabilities: { cancel: {} } });
+        update({ sessionUpdate: "subagent_update", sessionId: "bg-sub-cap", title: "Capable subagent", capabilities: { cancel: {} }, state: { state: "running" } });
+      } else if (step === "omit") {
+        update({ sessionUpdate: "terminal_update", terminalId: "bg-term-cap" });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "bg-tool-cap" });
+        update({ sessionUpdate: "subagent_update", sessionId: "bg-sub-cap" });
+      } else if (step === "null") {
+        update({ sessionUpdate: "terminal_update", terminalId: "bg-term-cap", capabilities: null });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "bg-tool-cap", capabilities: null });
+        update({ sessionUpdate: "subagent_update", sessionId: "bg-sub-cap", capabilities: null });
+      } else if (step === "replace") {
+        update({ sessionUpdate: "terminal_update", terminalId: "bg-term-cap", capabilities: { cancel: null } });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "bg-tool-cap", capabilities: {} });
+        update({ sessionUpdate: "subagent_update", sessionId: "bg-sub-cap", capabilities: { cancel: null } });
+      }
+      update({ sessionUpdate: "state_update", state: "running", background: backgroundSnapshot });
+      update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `capabilities ${step}` } });
+    }
   } else if (message.startsWith("probe-resources")) {
     update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: `resources:${resourceCount};text:${message}` } });
+  } else if (message === "probe-background-only") {
+    update({ sessionUpdate: "tool_call_update", toolCallId: "bg-task-tool", title: "Background index", kind: "search", status: "in_progress" });
+    backgroundSnapshot = [{ type: "tool_call", toolCallId: "bg-task-tool" }];
+    update({ sessionUpdate: "state_update", state: "running", background: backgroundSnapshot });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "background task done" } });
+  } else if (message === "probe-background-mixed") {
+    update({ sessionUpdate: "tool_call_update", toolCallId: "fg-task-tool", title: "Foreground tool", kind: "edit", status: "in_progress" });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    update({ sessionUpdate: "tool_call_update", toolCallId: "bg-task-tool2", title: "Background tool", kind: "search", status: "in_progress" });
+    backgroundSnapshot = [{ type: "tool_call", toolCallId: "bg-task-tool2" }];
+    update({ sessionUpdate: "state_update", state: "running", background: backgroundSnapshot });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    update({ sessionUpdate: "tool_call_update", toolCallId: "fg-task-tool", status: "completed" });
+    update({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "mixed task done" } });
   } else if (message === "probe-plan") {
     update({
       sessionUpdate: "plan_update",
@@ -483,7 +592,7 @@ app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
   }
 
   running = false;
-  update({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+  update({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn", ...(backgroundSnapshot !== undefined ? { background: backgroundSnapshot } : {}) });
   return { messageId };
 });
 

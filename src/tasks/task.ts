@@ -427,8 +427,15 @@ function finalAssistantText(session: SessionState | undefined): string {
 
 function toolOf(session: SessionState | undefined): TaskToolState | undefined {
   if (!session) return undefined;
+  const backgroundTools = new Set(
+    (session.background ?? []).flatMap((entry) =>
+      entry.type === "tool_call" && typeof entry.toolCallId === "string" ? [entry.toolCallId] : []),
+  );
   const active = [...session.entities].reverse().find(
-    (entity) => entity.kind === "tool_call" && (entity.status === "pending" || entity.status === "in_progress"),
+    (entity) =>
+      entity.kind === "tool_call"
+      && !backgroundTools.has(entity.id)
+      && (entity.status === "pending" || entity.status === "in_progress"),
   );
   if (!active || active.kind !== "tool_call") return undefined;
   return {

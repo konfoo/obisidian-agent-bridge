@@ -178,6 +178,142 @@ describe("ACP v2 tool status", () => {
   });
 });
 
+describe("ACP v2 background work snapshots", () => {
+  const background = (state: ReturnType<typeof createSessionState>) => state.background;
+
+  it("replaces the previous list with a concrete snapshot in order", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("state_update", {
+      state: "idle",
+      background: [
+        { type: "terminal", terminalId: "t1" },
+        { type: "tool_call", toolCallId: "c1" },
+      ],
+    }));
+    const next = [
+      { type: "subagent", sessionId: "sub1" },
+      { type: "_custom", payload: { secret: "raw-json" } },
+    ];
+    state = applySessionUpdate(state, chunk("state_update", { background: next }));
+
+    expect(background(state)).toEqual(next);
+    // Preserve unknown entries and fields without retaining dropped entries.
+    expect(background(state)?.[1]).toEqual({ type: "_custom", payload: { secret: "raw-json" } });
+    expect(state.foreground).toBe("idle");
+  });
+
+  it("reports no background work for an empty snapshot", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("state_update", {
+      state: "running",
+      background: [{ type: "terminal", terminalId: "t1" }],
+    }));
+    state = applySessionUpdate(state, chunk("state_update", { background: [] }));
+    expect(background(state)).toEqual([]);
+    expect(background(state) ?? []).toHaveLength(0);
+  });
+
+  it("starts fresh states without reported background entries", () => {
+    const fresh = createSessionState("s1");
+    expect(background(fresh)).toBeUndefined();
+    let state = applySessionUpdate(fresh, chunk("state_update", { state: "idle" }));
+    state = applySessionUpdate(state, chunk("terminal_update", { terminalId: "t1", command: "npm test" }));
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "c1", title: "Search", status: "in_progress" }));
+    state = applySessionUpdate(state, chunk("state_update", { state: "running" }));
+    expect(background(state)).toBeUndefined();
+  });
+
+  it("clears the previous list when background is omitted or null", () => {
+    for (const update of [
+      { state: "idle" },
+      { state: "idle", background: null },
+    ]) {
+      let state = createSessionState("s1");
+      state = applySessionUpdate(state, chunk("state_update", {
+        state: "running",
+        background: [
+          { type: "tool_call", toolCallId: "c1" },
+          { type: "subagent", sessionId: "sub1" },
+        ],
+      }));
+      state = applySessionUpdate(state, chunk("state_update", update));
+      expect(background(state)).toBeUndefined();
+      expect(state.foreground).toBe("idle");
+    }
+  });
+
+  it("keeps foreground unchanged when only background is reported or updated", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("state_update", { state: "idle" }));
+    state = applySessionUpdate(state, chunk("state_update", {
+      background: [
+        { type: "terminal", terminalId: "t1" },
+        { type: "tool_call", toolCallId: "c1" },
+        { type: "subagent", sessionId: "sub1" },
+      ],
+    }));
+    state = applySessionUpdate(state, chunk("terminal_update", { terminalId: "t1", command: "npm run watch" }));
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "c1", title: "Index", status: "in_progress" }));
+    state = applySessionUpdate(state, chunk("state_update", { background: [{ type: "terminal", terminalId: "t1" }] }));
+
+    expect(state.foreground).toBe("idle");
+    expect(state.stopReason).toBeUndefined();
+    expect(background(state)).toEqual([{ type: "terminal", terminalId: "t1" }]);
+    expect(state.terminals.t1).toMatchObject({ command: "npm run watch" });
+    expect(state.entities.find((entity) => entity.kind === "tool_call")).toMatchObject({ id: "c1", status: "in_progress" });
+  });
+});
+
+describe("ACP v2 cancellation capabilities", () => {
+  it("retains terminal cancellation capabilities with patch semantics", () => {
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("terminal_update", { terminalId: "t1", command: "watch" }));
+    expect(state.terminals.t1?.canCancel).toBe(false);
+
+    state = applySessionUpdate(state, chunk("terminal_update", { terminalId: "t1", capabilities: { cancel: {} } }));
+    expect(state.terminals.t1?.canCancel).toBe(true);
+
+    // Omitted capabilities preserve the advertised control.
+    state = applySessionUpdate(state, chunk("terminal_update", { terminalId: "t1", command: "watch --fast" }));
+    expect(state.terminals.t1?.canCancel).toBe(true);
+
+    state = applySessionUpdate(state, chunk("terminal_update", { terminalId: "t1", capabilities: null }));
+    expect(state.terminals.t1?.canCancel).toBe(false);
+
+    state = applySessionUpdate(state, chunk("terminal_update", { terminalId: "t1", capabilities: { cancel: {} } }));
+    state = applySessionUpdate(state, chunk("terminal_update", { terminalId: "t1", capabilities: { cancel: null } }));
+    expect(state.terminals.t1?.canCancel).toBe(false);
+
+    state = applySessionUpdate(state, chunk("terminal_update", { terminalId: "t1", capabilities: { cancel: {} } }));
+    state = applySessionUpdate(state, chunk("terminal_update", { terminalId: "t1", capabilities: {} }));
+    expect(state.terminals.t1?.canCancel).toBe(false);
+  });
+
+  it("retains tool-call cancellation capabilities with patch semantics", () => {
+    const tool = (state: ReturnType<typeof createSessionState>) =>
+      state.entities.find((entity): entity is ToolCallEntity => entity.kind === "tool_call" && entity.id === "c1");
+    let state = createSessionState("s1");
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "c1", title: "Index", status: "in_progress" }));
+    expect(tool(state)?.canCancel).toBe(false);
+
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "c1", capabilities: { cancel: {} } }));
+    expect(tool(state)?.canCancel).toBe(true);
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "c1", title: "Index notes" }));
+    expect(tool(state)?.canCancel).toBe(true);
+
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "c1", capabilities: null }));
+    expect(tool(state)?.canCancel).toBe(false);
+
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "c1", capabilities: { cancel: {} } }));
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "c1", capabilities: {} }));
+    expect(tool(state)?.canCancel).toBe(false);
+
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "c1", capabilities: { cancel: {} } }));
+    state = applySessionUpdate(state, chunk("tool_call_update", { toolCallId: "c1", capabilities: { cancel: null } }));
+    expect(tool(state)?.canCancel).toBe(false);
+  });
+});
+
 describe("ACP v2 full message content", () => {
   const contentOf = (entity: SessionEntity | undefined) => entity?.kind === "message" ? entity.content : undefined;
   for (const kind of ["user_message", "agent_message", "agent_thought", "session_message"]) {

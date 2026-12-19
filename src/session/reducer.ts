@@ -68,6 +68,16 @@ export function applySessionUpdate(state: SessionState, update: SessionUpdate): 
         else if (typeof update.status === "string") next.status = update.status;
         if ("title" in update) next.title = typeof update.title === "string" ? update.title : undefined;
         if ("kind" in update) next.toolKind = typeof update.kind === "string" ? update.kind : undefined;
+        if ("capabilities" in update) {
+          const capabilities = update.capabilities as { cancel?: unknown } | null | undefined;
+          next.canCancel = Boolean(
+            capabilities
+            && typeof capabilities === "object"
+            && "cancel" in capabilities
+            && capabilities.cancel !== null
+            && capabilities.cancel !== undefined,
+          );
+        }
         if (update.content === null) next.content = [];
         else if (Array.isArray(update.content)) next.content = update.content as ToolCallContent[];
         return next;
@@ -95,7 +105,8 @@ export function applySessionUpdate(state: SessionState, update: SessionUpdate): 
           delete next.error;
         }
       }
-      if (update.background !== undefined && update.background !== null) next.background = update.background as SessionState["background"];
+      if (Array.isArray(update.background)) next.background = [...update.background] as SessionState["background"];
+      else delete next.background;
       if (next.foreground === "idle") {
         if (typeof update.stopReason === "string") next.stopReason = update.stopReason;
         else delete next.stopReason;
@@ -164,12 +175,25 @@ export function applySessionUpdate(state: SessionState, update: SessionUpdate): 
       const exitStatus = update.exitStatus === null
         ? undefined
         : update.exitStatus !== undefined ? update.exitStatus : current?.exitStatus;
+      const canCancel = "capabilities" in update
+        ? (() => {
+            const capabilities = update.capabilities as { cancel?: unknown } | null | undefined;
+            return Boolean(
+              capabilities
+              && typeof capabilities === "object"
+              && "cancel" in capabilities
+              && capabilities.cancel !== null
+              && capabilities.cancel !== undefined,
+            );
+          })()
+        : current?.canCancel ?? false;
       const terminal: TerminalState = {
         id,
         ...(command !== undefined ? { command } : {}),
         ...(cwd !== undefined ? { cwd } : {}),
         output,
         ...(exitStatus !== undefined ? { exitStatus } : {}),
+        canCancel,
         rev: (current?.rev ?? 0) + 1,
       };
       return { ...state, terminals: { ...state.terminals, [id]: terminal }, rev: state.rev + 1 };
@@ -177,7 +201,7 @@ export function applySessionUpdate(state: SessionState, update: SessionUpdate): 
 
     case "terminal_output_chunk": {
       const id = String(update.terminalId);
-      const current = state.terminals[id] ?? { id, output: new Uint8Array(), rev: 0 };
+      const current = state.terminals[id] ?? { id, output: new Uint8Array(), canCancel: false, rev: 0 };
       const output = appendBytes(current.output, decodeBase64Bytes(update.data));
       return {
         ...state,
@@ -254,7 +278,7 @@ function patchMessage(state: SessionState, type: string, id: string, patch: (m: 
 function patchToolCall(state: SessionState, id: string, patch: (t: ToolCallEntity) => ToolCallEntity): SessionState {
   const index = state.entities.findIndex((e) => e.kind === "tool_call" && e.id === id);
   if (index < 0) {
-    const created = patch({ kind: "tool_call", id, status: "pending", content: [], raw: {}, rev: 0 });
+    const created = patch({ kind: "tool_call", id, status: "pending", content: [], canCancel: false, raw: {}, rev: 0 });
     return bump(state, [...state.entities, created]);
   }
   const entities = state.entities.slice();

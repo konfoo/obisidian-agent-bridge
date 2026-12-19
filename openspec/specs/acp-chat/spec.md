@@ -673,3 +673,115 @@ Terminal output SHALL be built from ACP v2 base64-encoded bytes. Each `terminal_
 #### Scenario: Terminal update keeps omitted fields
 - **WHEN** a `terminal_update` omits `command`, `cwd`, or `exitStatus`
 - **THEN** the corresponding stored value is unchanged
+
+### Requirement: Background work snapshot follows ACP v2 reporting
+
+The session SHALL replace its reported background-work list with each `state_update.background` snapshot. A concrete array SHALL replace previous entries, `[]` SHALL report that no background work is running, and an omitted or `null` value SHALL mean the agent is not reporting background work. A fresh, restored, replayed, or replaced session SHALL start with no reported background entries until the agent reports them.
+
+#### Scenario: A concrete snapshot replaces the previous list
+- **WHEN** a `state_update` carries a new concrete `background` array after an earlier list
+- **THEN** the stored reported background entries are replaced by that array in order
+
+#### Scenario: An empty snapshot reports no background work
+- **WHEN** a `state_update` carries `background: []`
+- **THEN** no background entries remain reported
+
+#### Scenario: Omitted or null background is unreported
+- **WHEN** a `state_update` omits `background` or sets it to `null` after items were previously reported
+- **THEN** the previous items are no longer reported as current background work
+
+#### Scenario: A new or replayed session starts without background entries
+- **WHEN** the chat opens a new session, restores history, or reconnects and replays
+- **THEN** no background entries are shown until a state update reports them
+
+### Requirement: Background work is visible in the chat
+
+The chat SHALL show a dedicated Background work section whenever the latest snapshot reports non-empty background work, and SHALL hide the section when no entries are reported. Each terminal, tool-call, and subagent entry SHALL show its kind and identifying label, using referenced session state when known and a safe fallback when it is not, and SHALL show its current status or activity. Unknown item types SHALL be preserved and shown as a generic type placeholder without raw payload data.
+
+#### Scenario: A background terminal is listed
+- **WHEN** the latest snapshot lists a terminal with known terminal state
+- **THEN** the section shows a terminal entry using its command when available or its terminal id otherwise, with its running status
+
+#### Scenario: A background tool call is listed
+- **WHEN** the latest snapshot lists a tool call with known tool state
+- **THEN** the section shows a tool-call entry using its title when available or its id otherwise, with its tool status label
+
+#### Scenario: A background subagent is listed
+- **WHEN** the latest snapshot lists a subagent with known subagent metadata
+- **THEN** the section shows a subagent entry using its title and status, including current activity when available
+
+#### Scenario: A listed item has no referenced state yet
+- **WHEN** the snapshot lists an item whose terminal, tool-call, or subagent metadata is not available
+- **THEN** the section still shows the entry with its id as a fallback and remains usable
+
+#### Scenario: An unknown background item type is listed
+- **WHEN** the snapshot contains a custom or future background item type with extra payload fields
+- **THEN** the section shows a generic placeholder for that type without serializing its raw payload
+
+#### Scenario: Background work is no longer reported
+- **WHEN** a later state update omits an item or reports an empty background list
+- **THEN** the omitted item is removed from the Background work section and the section hides when empty
+
+#### Scenario: A background item has already confirmed its final outcome
+- **WHEN** a listed terminal has reported `exitStatus` or a listed tool call has reached a final status before the next snapshot removes it
+- **THEN** the section no longer shows that finished entry while retaining other reported entries
+
+#### Scenario: Existing subagent sessions remain visible
+- **WHEN** a subagent is announced and also listed as background work
+- **THEN** its existing subagent panel remains available while the Background work section lists the reported item
+
+### Requirement: Background cancellation controls require advertised capability
+
+A background work entry SHALL offer a cancel control only when its referenced terminal, tool call, or subagent advertises cancellation and the work is still active. A terminal is active until it reports `exitStatus`; a tool call is active while its effective status is pending, in progress, or paused; a subagent is active while its foreground state is running or requires action. Omitted `capabilities` SHALL preserve availability; `null` or a replacement without `cancel` SHALL remove it.
+
+#### Scenario: Cancellation is not advertised or work is not active
+- **WHEN** a listed item does not advertise cancellation, has lost or cleared the capability, or has already reached a final or inactive state
+- **THEN** its cancel control is not shown
+
+#### Scenario: Omitted capabilities preserve cancellation availability
+- **WHEN** an item that advertised cancellation receives a later update that omits `capabilities`
+- **THEN** the item keeps its advertised cancellation availability and still offers its cancel control
+
+#### Scenario: Null or replacement capabilities remove cancellation availability
+- **WHEN** an item that advertised cancellation receives `capabilities: null` or a replacement capabilities object without `cancel`
+- **THEN** the item no longer offers its cancel control
+
+### Requirement: Background cancellation sends item-specific ACP requests
+
+Activating a cancellation control SHALL send `terminal/cancel` for a terminal, `tool_call/cancel` for a tool call, or `session/cancel` for a subagent. The entry SHALL remain listed until a later snapshot omits it or the referenced entity reports its final outcome; an accepted response SHALL NOT by itself remove or complete it. A failed request SHALL leave the entry listed and SHALL NOT change its status locally.
+
+#### Scenario: A cancellable background terminal is stopped
+- **WHEN** a listed terminal advertises cancellation and the user activates its cancel control
+- **THEN** the plugin sends `terminal/cancel` for that terminal in the current session
+
+#### Scenario: A cancellable background tool call is stopped
+- **WHEN** a listed tool call advertises cancellation and the user activates its cancel control
+- **THEN** the plugin sends `tool_call/cancel` for that tool call in the current session
+
+#### Scenario: A cancellable background subagent is stopped
+- **WHEN** a listed subagent advertises cancellation with active foreground work and the user activates its cancel control
+- **THEN** the plugin sends `session/cancel` for that child session
+
+#### Scenario: Cancellation is accepted but not yet confirmed
+- **WHEN** the agent accepts a cancellation request without yet removing the item or reporting a final outcome
+- **THEN** the entry stays listed until a later update or snapshot confirms it is no longer active
+
+#### Scenario: Cancellation request fails
+- **WHEN** sending the cancellation request fails
+- **THEN** the entry remains listed and no local completion is invented
+
+### Requirement: Background work stays separate from foreground activity
+
+Background work SHALL NOT change the session's foreground state, count as active foreground work, or keep a turn active. A state update that is idle with reported background work SHALL remain idle, and users SHALL still be able to send new input or start a new turn while background work continues.
+
+#### Scenario: Background work outlives the foreground turn
+- **WHEN** foreground work becomes idle while the latest snapshot lists background terminals, tool calls, or subagents
+- **THEN** the chat reports idle while still showing the background entries
+
+#### Scenario: The user starts new work while background work is listed
+- **WHEN** foreground is idle with reported background work and the user sends a new prompt
+- **THEN** the new prompt starts normally without cancelling the listed background work
+
+#### Scenario: Background updates do not activate foreground
+- **WHEN** background terminals, tool calls, or subagents emit updates while foreground is idle
+- **THEN** the foreground state stays idle

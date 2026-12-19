@@ -51,6 +51,7 @@ import { copyText } from "./clipboard";
 import { renderDiffBlock } from "./diff";
 import { turnMarkdown } from "./transcript";
 import { toolCallPresentation, toolStatusLabel } from "./tool-presentation";
+import { backgroundWorkRows, subagentStatusLabel } from "./background-presentation";
 import { ConfirmModal, SessionHistoryModal } from "./modals";
 import { collectElicitationAnswers } from "./elicitation";
 import {
@@ -87,13 +88,6 @@ function permissionDetails(subject: unknown): { label: string; value: string }[]
   return Object.entries(source as Record<string, unknown>)
     .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0)
     .map(([label, value]) => ({ label, value }));
-}
-
-function subagentStatusLabel(subagent: { foreground: string; stopReason?: string }): string {
-  if (subagent.foreground === "running") return strings.subagents.running;
-  if (subagent.foreground === "requires_action") return strings.subagents.requiresAction;
-  if (subagent.foreground === "idle") return subagent.stopReason === "error" ? strings.subagents.error : strings.subagents.finished;
-  return strings.subagents.unknown;
 }
 
 function inputStateLabel(input: PendingInput): string {
@@ -182,6 +176,8 @@ export class AgentBridgeChatView extends ItemView {
   private elicitationEl!: HTMLElement;
   private previousEl!: HTMLElement;
   private previousSignature = "";
+  private backgroundEl!: HTMLElement;
+  private backgroundSignature = "";
   private subagentsEl!: HTMLElement;
   private subagentsSignature = "";
   private readonly openSubagents = new Set<string>();
@@ -375,6 +371,7 @@ export class AgentBridgeChatView extends ItemView {
     this.bannerEl = this.scrollerEl.createDiv({ cls: "agent-bridge-banners" });
     this.previousEl = this.scrollerEl.createDiv({ cls: "agent-bridge-previous-list" });
     this.timelineEl = this.scrollerEl.createDiv({ cls: "agent-bridge-timeline" });
+    this.backgroundEl = this.scrollerEl.createDiv({ cls: "agent-bridge-background" });
     this.subagentsEl = this.scrollerEl.createDiv({ cls: "agent-bridge-subagents" });
 
     this.interactionDockEl = this.rootEl.createDiv({ cls: "agent-bridge-interaction-dock" });
@@ -484,6 +481,7 @@ export class AgentBridgeChatView extends ItemView {
     this.renderBanners(snapshot);
     this.renderPreviousSessions(snapshot);
     this.renderTimeline(snapshot);
+    this.renderBackground(snapshot);
     this.renderSubagents(snapshot);
     this.renderPermission(snapshot);
     this.renderElicitation(snapshot);
@@ -639,6 +637,53 @@ export class AgentBridgeChatView extends ItemView {
         if (entity.kind !== "message" || (entity.type !== "user_message" && entity.type !== "agent_message")) continue;
         const row = body.createDiv({ cls: entity.type === "user_message" ? "agent-bridge-previous-user" : "agent-bridge-previous-agent" });
         row.textContent = displayTextOf(entity.content);
+      }
+    }
+  }
+
+  private renderBackground(snapshot: ChatSnapshot): void {
+    const rows = backgroundWorkRows(snapshot.session, snapshot.subagents);
+    const signature = rows
+      .map((row) => [
+        row.key,
+        row.kind,
+        row.label,
+        row.status ?? "",
+        row.activity ?? "",
+        row.cancel ? `${row.cancel.kind}:${row.cancel.id}` : "",
+      ].join("\u001f"))
+      .join("\u001e");
+    if (signature === this.backgroundSignature) return;
+    this.backgroundSignature = signature;
+    this.backgroundEl.empty();
+    if (rows.length === 0) return;
+
+    this.backgroundEl.createDiv({ cls: "agent-bridge-background-heading", text: strings.background.heading });
+    for (const row of rows) {
+      const rowEl = this.backgroundEl.createDiv({
+        cls: "agent-bridge-background-row",
+        attr: { "data-kind": row.type },
+      });
+      rowEl.createSpan({ cls: "agent-bridge-background-kind", text: row.kind });
+      rowEl.createSpan({ cls: "agent-bridge-background-label", text: row.label });
+      if (row.activity) rowEl.createSpan({ cls: "agent-bridge-background-activity", text: row.activity });
+      if (row.status) rowEl.createSpan({ cls: "agent-bridge-background-status", text: row.status });
+      if (row.cancel) {
+        const target = row.cancel;
+        const cancel = rowEl.createEl("button", {
+          cls: "agent-bridge-background-cancel",
+          text: strings.background.cancel,
+          attr: { type: "button", "aria-label": strings.background.cancelLabel(row.label) },
+        });
+        cancel.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const controller = this.controller;
+          if (!controller) return;
+          if (target.kind === "terminal") void controller.cancelBackgroundTerminal(target.id);
+          else if (target.kind === "tool_call") void controller.cancelBackgroundToolCall(target.id);
+          else void controller.cancelSubagent(target.id);
+        });
       }
     }
   }

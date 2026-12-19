@@ -111,6 +111,83 @@ describe("task lifecycle", () => {
     }
   });
 
+  it("reports a background tool call as not current task progress", async () => {
+    const chat = controller();
+    try {
+      const task = new AgentTask("background-only", {
+        prompt: "probe-background-only",
+        presentation: "on-demand",
+      }, chat);
+      const states: TaskSnapshot[] = [];
+      const listedWithTool: string[] = [];
+      task.subscribe((state) => {
+        states.push(state);
+        const listed = chat.current.session?.background?.some((entry) =>
+          entry.type === "tool_call" && entry.toolCallId === "bg-task-tool");
+        if (listed && state.currentTool) listedWithTool.push(state.currentTool.id);
+      });
+      await task.start();
+      const result = await task.result;
+      expect(result.status).toBe("completed");
+      expect(result.text).toBe("background task done");
+      expect(listedWithTool).toEqual([]);
+      expect(states.some((state) => state.currentTool === undefined)).toBe(true);
+      expect(states.every((state) => !("background" in state))).toBe(true);
+      expect("background" in result).toBe(false);
+      expect(states.some((state) => state.status === "running")).toBe(true);
+    } finally {
+      chat.dispose();
+    }
+  });
+
+  it("reports only the foreground tool when background and foreground tools are active", async () => {
+    const chat = controller();
+    try {
+      const task = new AgentTask("background-mixed", {
+        prompt: "probe-background-mixed",
+        presentation: "on-demand",
+      }, chat);
+      const states: TaskSnapshot[] = [];
+      const listedWithTool: string[] = [];
+      task.subscribe((state) => {
+        states.push(state);
+        const listed = chat.current.session?.background?.some((entry) =>
+          entry.type === "tool_call" && entry.toolCallId === "bg-task-tool2");
+        if (listed && state.currentTool) listedWithTool.push(state.currentTool.id);
+      });
+      await task.start();
+      const result = await task.result;
+      expect(result.status).toBe("completed");
+      expect(result.text).toBe("mixed task done");
+      expect(states.some((state) => state.currentTool?.id === "fg-task-tool")).toBe(true);
+      expect(listedWithTool.length).toBeGreaterThan(0);
+      expect(listedWithTool.every((id) => id === "fg-task-tool")).toBe(true);
+      expect(states.every((state) => !("background" in state))).toBe(true);
+      expect("background" in result).toBe(false);
+    } finally {
+      chat.dispose();
+    }
+  });
+
+  it("completes the task when the foreground turn ends while background remains listed", async () => {
+    const chat = controller();
+    try {
+      const task = new AgentTask("background-outlives", {
+        prompt: "background",
+        presentation: "on-demand",
+      }, chat);
+      await task.start();
+      const result = await task.result;
+      expect(result.status).toBe("completed");
+      expect(result.text).toBe("background started");
+      expect("background" in result).toBe(false);
+      expect("background" in task.state).toBe(false);
+      expect(chat.current.session?.background?.length).toBe(3);
+    } finally {
+      chat.dispose();
+    }
+  });
+
   it("reports a lost connection with its failure reason", async () => {
     const chat = controller();
     try {

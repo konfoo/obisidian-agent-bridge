@@ -195,6 +195,26 @@ export const en = {
     unsupported: "This agent does not support skills.",
     singleOnly: "This agent supports only one skill.",
   },
+  background: {
+    heading: "Background work",
+    kinds: {
+      terminal: "Terminal",
+      toolCall: "Tool call",
+      subagent: "Subagent",
+      unknown: "Other work",
+    },
+    status: {
+      running: "Running",
+    },
+    unknownLabel: "Unknown work item",
+    fallback: {
+      terminal: "Terminal",
+      toolCall: "Tool call",
+      subagent: "Subagent",
+    },
+    cancel: "Cancel",
+    cancelLabel: (label: string): string => `Cancel ${label}`,
+  },
   subagents: {
     heading: (count: number): string => `Subagents (${count})`,
     running: "Running",

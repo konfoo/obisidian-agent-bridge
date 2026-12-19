@@ -142,7 +142,7 @@ The API SHALL support `notify: "always"`, `"when-hidden"`, and `"none"` for wait
 
 ### Requirement: Task progress excludes agent plans
 
-Public task state SHALL report progress through `status`, `currentTool`, and `pending`. ACP plan updates SHALL NOT add plan entries or plan-derived progress to task state or results. Callers that need step-level progress SHALL track it in their own data.
+Public task state SHALL report progress through `status`, `currentTool`, and `pending`. ACP plan updates SHALL NOT add plan-derived progress. Background tool calls listed by `state_update.background` SHALL NOT appear as `currentTool`, listing background work SHALL NOT change task status or extend the foreground turn, and task state or results SHALL NOT add background data. Callers needing step-level or background progress SHALL track their own data.
 
 #### Scenario: The agent reports a plan
 
@@ -153,6 +153,21 @@ Public task state SHALL report progress through `status`, `currentTool`, and `pe
 
 - **WHEN** a task ends after the agent reported a plan
 - **THEN** the result contains the terminal outcome and final assistant text without plan-derived progress
+
+#### Scenario: A background tool call is not current task progress
+
+- **WHEN** the task's session reports a tool call in `state_update.background` and no foreground tool is active
+- **THEN** the task state has no `currentTool` for that background tool call and its state and result contain no background entries or fields
+
+#### Scenario: Foreground and background tools are both active
+
+- **WHEN** a foreground tool and a background tool call are active at the same time
+- **THEN** `currentTool` reports the foreground tool only
+
+#### Scenario: Background work outlives the task turn
+
+- **WHEN** the foreground turn becomes idle while the session still lists background work and the prompt has completed normally
+- **THEN** the task completes with the foreground turn's result without waiting for the background work and without adding background data to the result
 
 ### Requirement: Task failures expose a stable reason
 
