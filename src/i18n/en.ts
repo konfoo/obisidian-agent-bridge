@@ -195,6 +195,28 @@ export const en = {
     unsupported: "This agent does not support skills.",
     singleOnly: "This agent supports only one skill.",
   },
+  activity: {
+    files: (count: number): string => (count === 1 ? "1 file change" : `${count} file changes`),
+    commands: (count: number): string => (count === 1 ? "1 command" : `${count} commands`),
+    webSearches: (count: number): string => (count === 1 ? "1 web search" : `${count} web searches`),
+    skills: (count: number): string => (count === 1 ? "1 skill" : `${count} skills`),
+    tools: (count: number): string => (count === 1 ? "1 tool" : `${count} tools`),
+    failed: (count: number): string => (count === 1 ? "1 failed" : `${count} failed`),
+    running: "Running",
+    thoughts: (count: number): string => (count === 1 ? "1 thought" : `${count} thoughts`),
+    commandFallback: "Command",
+    fileChangeFallback: "File change",
+    combinedDiffLabel: "Combined diff",
+    noDetails: "No details reported",
+    operations: {
+      modify: "modify",
+      edit: "edit",
+      delete: "delete",
+      move: "move",
+      create: "create",
+      copy: "copy",
+    },
+  },
   background: {
     heading: "Background work",
     kinds: {

@@ -29,7 +29,6 @@ import {
 import type AgentBridgePlugin from "../main";
 import {
   type ContentBlock,
-  entityKey,
   forkCursorBefore,
   skillEntriesOf,
   skillLabel,
@@ -48,6 +47,17 @@ import {
   type PreparedImage,
 } from "../attachments/image";
 import { copyText } from "./clipboard";
+import {
+  activityTimeline,
+  disclosureKeys,
+  type ActivityNode,
+  type ActivityRow,
+  type CallActivityRow,
+  type FileActivityRow,
+  type FilesActivityRow,
+  type ReasoningActivityRow,
+} from "./activity-presentation";
+import { DisclosureState } from "./disclosure-state";
 import { renderDiffBlock } from "./diff";
 import { turnMarkdown } from "./transcript";
 import { toolCallPresentation, toolStatusLabel } from "./tool-presentation";
@@ -133,8 +143,10 @@ export class AgentBridgeChatView extends ItemView {
   private frame = 0;
   private timer = 0;
   private pendingSnapshot?: ChatSnapshot;
-  private readonly entityEls = new Map<string, HTMLElement>();
+  private readonly timelineEls = new Map<string, HTMLElement>();
   private readonly entityComponents = new WeakMap<HTMLElement, Component>();
+  private readonly rowElCache = new WeakMap<HTMLElement, Map<string, HTMLElement>>();
+  private readonly disclosures = new DisclosureState();
   private markdownSettled = false;
   private permissionKey?: number;
   private elicitationKey?: number;
@@ -467,6 +479,7 @@ export class AgentBridgeChatView extends ItemView {
       this.configSignature = "";
       this.configPicker.close();
       this.hideCommandMenu();
+      this.resetTimeline();
       this.renderSkills();
       this.renderImages();
     }
@@ -752,50 +765,386 @@ export class AgentBridgeChatView extends ItemView {
     }
   }
 
-  private renderTimeline(snapshot: ChatSnapshot): void {
-    const entities = snapshot.session?.entities ?? [];
-    const keys = new Set(entities.map(entityKey));
-    for (const [key, el] of this.entityEls) {
-      if (!keys.has(key)) {
-        el.remove();
-        this.entityEls.delete(key);
-      }
+  private resetTimeline(): void {
+    for (const el of this.timelineEls.values()) {
+      this.entityComponents.get(el)?.unload();
+      el.remove();
     }
-    const commandsSignature = (snapshot.session?.commands ?? []).map((command) => `${command.type}:${command.name}`).join("|");
+    this.timelineEls.clear();
+    this.timelineEl.empty();
+    this.disclosures.clear();
+    this.markdownSettled = false;
+  }
+
+  private renderTimeline(snapshot: ChatSnapshot): void {
+    const session = snapshot.session;
+    const nodes = activityTimeline(session);
+    const keepKeys = new Set(nodes.map((node) => node.key));
+    for (const [key, el] of this.timelineEls) {
+      if (keepKeys.has(key)) continue;
+      this.entityComponents.get(el)?.unload();
+      el.remove();
+      this.timelineEls.delete(key);
+    }
+    this.disclosures.retain(disclosureKeys(nodes));
+    const commandsSignature = (session?.commands ?? []).map((command) => `${command.type}:${command.name}`).join("|");
     const commandsChanged = commandsSignature !== this.commandsSignature;
     this.commandsSignature = commandsSignature;
-    const settled = !snapshot.session || snapshot.session.foreground === "idle";
+    const settled = !session || session.foreground === "idle";
     const renderMarkdown = settled && !this.markdownSettled;
+    const hasMarkdown = (session?.entities ?? []).some((entity) =>
+      entity.kind === "message" && (entity.type === "agent_message" || entity.type === "session_message"),
+    );
+    const anchor = !this.stickToBottom ? this.captureVisibleAnchor() : undefined;
     if (renderMarkdown) {
-      const hasMarkdown = entities.some((entity) =>
-        entity.kind === "message" && (entity.type === "agent_message" || entity.type === "session_message"),
-      );
-      this.markdownAnchor = hasMarkdown && !this.stickToBottom ? this.captureVisibleAnchor() : undefined;
+      this.markdownAnchor = hasMarkdown && !this.stickToBottom ? anchor : undefined;
     }
     let previous: HTMLElement | null = null;
-    for (const entity of entities) {
-      const key = entityKey(entity);
-      let el = this.entityEls.get(key);
+    for (const node of nodes) {
+      let el = this.timelineEls.get(node.key);
       if (!el) {
-        el = this.timelineEl.createDiv();
-        this.entityEls.set(key, el);
+        el = node.kind === "activity"
+          ? this.createDisclosureShell(
+              this.timelineEl,
+              "agent-bridge-activity",
+              node.key,
+              "agent-bridge-activity-body",
+            )
+          : this.timelineEl.createDiv();
+        this.timelineEls.set(node.key, el);
       }
       // Keep the timeline in first-seen order without moving unchanged elements.
       if (previous ? el.previousElementSibling !== previous : this.timelineEl.firstElementChild !== el) {
         if (previous) previous.after(el);
         else this.timelineEl.prepend(el);
       }
-      const needsMarkdown = renderMarkdown && entity.kind === "message" && (entity.type === "agent_message" || entity.type === "session_message");
-      const forkable = this.forkCursorFor(snapshot, entity) !== undefined;
-      const commandRefresh = commandsChanged && entity.kind === "message" && entity.type === "user_message";
-      if (el.dataset.rev !== String(entity.rev) || needsMarkdown || el.dataset.forkable !== String(forkable) || commandRefresh) {
-        this.renderEntity(el, entity, snapshot);
-        el.dataset.rev = String(entity.rev);
-        el.dataset.forkable = String(forkable);
+      if (node.kind === "entity") {
+        const entity = node.entity;
+        const needsMarkdown = renderMarkdown && entity.kind === "message" && (entity.type === "agent_message" || entity.type === "session_message");
+        const forkable = this.forkCursorFor(snapshot, entity) !== undefined;
+        const commandRefresh = commandsChanged && entity.kind === "message" && entity.type === "user_message";
+        if (el.dataset.rev !== String(entity.rev) || needsMarkdown || el.dataset.forkable !== String(forkable) || commandRefresh) {
+          this.renderEntity(el, entity, snapshot);
+          el.dataset.rev = String(entity.rev);
+          el.dataset.forkable = String(forkable);
+        }
+      } else {
+        this.renderActivityNode(el, node, snapshot);
       }
       previous = el;
     }
+    if (!this.markdownAnchor && anchor && anchor.el.isConnected && !this.stickToBottom) {
+      this.restoreVisibleAnchor(anchor);
+    }
     this.markdownSettled = settled;
+  }
+
+  private restoreVisibleAnchor(anchor: { el: HTMLElement; top: number; scrollTop: number }): void {
+    if (!anchor.el.isConnected) return;
+    const viewport = this.scrollerEl.getBoundingClientRect();
+    const nextTop = anchor.el.getBoundingClientRect().top - viewport.top;
+    const maxScrollTop = Math.max(0, this.scrollerEl.scrollHeight - this.scrollerEl.clientHeight);
+    const nextScrollTop = adjustScrollForAnchorChange({
+      scrollTop: anchor.scrollTop,
+      previousAnchorTop: anchor.top,
+      nextAnchorTop: nextTop,
+      maxScrollTop,
+    });
+    if (nextScrollTop === this.scrollerEl.scrollTop) return;
+    this.scrollerEl.scrollTop = nextScrollTop;
+    this.captureScrollState();
+  }
+
+  private createDisclosureShell(
+    parent: HTMLElement,
+    cls: string,
+    key: string,
+    bodyClass: string,
+  ): HTMLElement {
+    const details = parent.createEl("details", { cls });
+    this.bindDisclosure(details, key);
+    const summary = details.createEl("summary", { cls: "agent-bridge-activity-summary" });
+    summary.createSpan({ cls: "agent-bridge-activity-icon", attr: { "aria-hidden": "true" } });
+    summary.createSpan({ cls: "agent-bridge-activity-label" });
+    summary.createSpan({ cls: "agent-bridge-activity-status" });
+    summary.createSpan({ cls: "agent-bridge-activity-running agent-bridge-visually-hidden" });
+    details.createDiv({ cls: bodyClass });
+    return details;
+  }
+
+  private bindDisclosure(details: HTMLElement, key: string): void {
+    details.dataset.disclosureKey = key;
+    (details as HTMLDetailsElement).open = this.disclosures.isOpen(key);
+    details.addEventListener("toggle", () => {
+      this.disclosures.set(key, (details as HTMLDetailsElement).open);
+    });
+  }
+
+  private summaryParts(details: HTMLElement): {
+    summary: HTMLElement;
+    icon: HTMLElement;
+    label: HTMLElement;
+    status: HTMLElement;
+    running: HTMLElement;
+  } {
+    const summary = details.firstElementChild as HTMLElement;
+    return {
+      summary,
+      icon: summary.querySelector<HTMLElement>(".agent-bridge-activity-icon")!,
+      label: summary.querySelector<HTMLElement>(".agent-bridge-activity-label")!,
+      status: summary.querySelector<HTMLElement>(".agent-bridge-activity-status")!,
+      running: summary.querySelector<HTMLElement>(".agent-bridge-activity-running")!,
+    };
+  }
+
+  private setSummaryIcon(icon: HTMLElement, name: string): void {
+    if (icon.dataset.icon === name) return;
+    icon.dataset.icon = name;
+    icon.empty();
+    setIcon(icon, name);
+  }
+
+  private updateSummary(
+    details: HTMLElement,
+    options: { icon: string; label: string; status?: string; running?: boolean; accessibleLabel?: string },
+  ): void {
+    const { summary, icon, label, status, running } = this.summaryParts(details);
+    this.setSummaryIcon(icon, options.icon);
+    label.textContent = options.label;
+    label.setAttr("title", options.label);
+    status.textContent = options.status ?? "";
+    running.textContent = options.running ? strings.activity.running : "";
+    details.dataset.running = options.running ? "true" : "false";
+    const accessible = options.accessibleLabel
+      ?? [options.label, options.status, options.running ? strings.activity.running : ""]
+        .filter((part): part is string => Boolean(part))
+        .join(" · ");
+    summary.setAttr("aria-label", accessible);
+  }
+
+  private renderActivityNode(el: HTMLElement, node: ActivityNode, snapshot: ChatSnapshot): void {
+    const singleThought = node.thoughtsOnly && node.rows.length === 1 && node.rows[0]?.kind === "reasoning";
+    this.updateSummary(el, {
+      icon: node.summary.running ? "loader" : singleThought ? "sparkles" : "list",
+      label: node.summary.label,
+      running: node.summary.running,
+      accessibleLabel: node.summary.accessibleLabel,
+    });
+    el.dataset.thoughtsOnly = String(node.thoughtsOnly);
+    const body = el.querySelector<HTMLElement>(".agent-bridge-activity-body")!;
+    if (singleThought) {
+      const row = node.rows[0] as ReasoningActivityRow;
+      if (body.dataset.mode !== "thoughts") {
+        body.empty();
+        body.dataset.mode = "thoughts";
+        this.rowElCache.delete(body);
+      }
+      const signature = row.entities
+        .map((entity) => `${entity.id}:${entity.rev}:${displayTextOf(entity.content)}`)
+        .join("\u001f");
+      if (body.dataset.signature === signature) return;
+      body.empty();
+      for (const entity of row.entities) {
+        body.createDiv({
+          cls: "agent-bridge-thought-text agent-bridge-activity-thought-text",
+          text: displayTextOf(entity.content),
+        });
+      }
+      body.dataset.signature = signature;
+      return;
+    }
+    if (body.dataset.mode !== "group") {
+      body.empty();
+      body.dataset.mode = "group";
+      this.rowElCache.delete(body);
+    }
+    this.renderActivityRows(body, node.rows, snapshot);
+  }
+
+  private renderActivityRows(container: HTMLElement, rows: ActivityRow[], snapshot: ChatSnapshot): void {
+    let cache = this.rowElCache.get(container);
+    if (!cache) {
+      cache = new Map();
+      this.rowElCache.set(container, cache);
+    }
+    const keepKeys = new Set(rows.map((row) => row.key));
+    for (const [key, el] of cache) {
+      if (keepKeys.has(key)) continue;
+      el.remove();
+      cache.delete(key);
+    }
+    let previous: HTMLElement | null = null;
+    for (const row of rows) {
+      let el = cache.get(row.key);
+      if (!el) {
+        if (row.kind === "reasoning") {
+          el = this.createDisclosureShell(
+            container,
+            "agent-bridge-activity-row agent-bridge-reasoning",
+            row.key,
+            "agent-bridge-activity-row-body agent-bridge-reasoning-body",
+          );
+        } else if (row.kind === "files") {
+          el = this.createDisclosureShell(
+            container,
+            "agent-bridge-activity-row agent-bridge-activity-files",
+            row.key,
+            "agent-bridge-activity-row-body agent-bridge-activity-files-body",
+          );
+          const body = el.querySelector<HTMLElement>(".agent-bridge-activity-files-body")!;
+          body.createDiv({ cls: "agent-bridge-activity-file-list" });
+          body.createDiv({ cls: "agent-bridge-activity-combined" });
+        } else {
+          el = this.createDisclosureShell(
+            container,
+            "agent-bridge-activity-row agent-bridge-activity-call",
+            row.key,
+            "agent-bridge-activity-row-body agent-bridge-activity-call-body",
+          );
+        }
+        cache.set(row.key, el);
+      }
+      if (previous ? el.previousElementSibling !== previous : container.firstElementChild !== el) {
+        if (previous) previous.after(el);
+        else container.prepend(el);
+      }
+      if (row.kind === "reasoning") this.renderReasoningRow(el, row);
+      else if (row.kind === "files") this.renderFilesRow(el, row);
+      else this.renderCallRow(el, row, snapshot);
+      previous = el;
+    }
+  }
+
+  private renderReasoningRow(el: HTMLElement, row: ReasoningActivityRow): void {
+    this.updateSummary(el, { icon: "sparkles", label: row.label });
+    const body = el.querySelector<HTMLElement>(".agent-bridge-reasoning-body")!;
+    const signature = row.entities
+      .map((entity) => `${entity.id}:${entity.rev}:${displayTextOf(entity.content)}`)
+      .join("\u001f");
+    if (body.dataset.signature === signature) return;
+    body.empty();
+    for (const entity of row.entities) {
+      body.createDiv({ cls: "agent-bridge-thought-text", text: displayTextOf(entity.content) });
+    }
+    body.dataset.signature = signature;
+  }
+
+  private renderFilesRow(el: HTMLElement, row: FilesActivityRow): void {
+    this.updateSummary(el, { icon: "file-text", label: strings.activity.files(row.files.length) });
+    const list = el.querySelector<HTMLElement>(".agent-bridge-activity-file-list")!;
+    let cache = this.rowElCache.get(list);
+    if (!cache) {
+      cache = new Map();
+      this.rowElCache.set(list, cache);
+    }
+    const keepKeys = new Set(row.files.map((file) => file.key));
+    for (const [key, child] of cache) {
+      if (keepKeys.has(key)) continue;
+      child.remove();
+      cache.delete(key);
+    }
+    let previous: HTMLElement | null = null;
+    for (const file of row.files) {
+      let fileEl = cache.get(file.key);
+      if (!fileEl) {
+        fileEl = this.createDisclosureShell(
+          list,
+          "agent-bridge-activity-row agent-bridge-activity-file",
+          file.key,
+          "agent-bridge-activity-row-body agent-bridge-activity-file-body",
+        );
+        cache.set(file.key, fileEl);
+      }
+      if (previous ? fileEl.previousElementSibling !== previous : list.firstElementChild !== fileEl) {
+        if (previous) previous.after(fileEl);
+        else list.prepend(fileEl);
+      }
+      this.renderFileRow(fileEl, file);
+      previous = fileEl;
+    }
+    const combined = el.querySelector<HTMLElement>(".agent-bridge-activity-combined")!;
+    this.renderCombinedDiffs(combined, row.combinedDiffs);
+  }
+
+  private renderFileRow(el: HTMLElement, file: FileActivityRow): void {
+    this.updateSummary(el, { icon: "file-text", label: file.label });
+    el.dataset.operation = file.rawOperation ?? "";
+    const body = el.querySelector<HTMLElement>(".agent-bridge-activity-file-body")!;
+    const signature = file.diffs
+      .map((block) => JSON.stringify({ changes: block.changes ?? [], patch: block.patch?.text ?? "" }))
+      .join("\u001e");
+    if (body.dataset.signature === signature) return;
+    body.dataset.signature = signature;
+    body.empty();
+    if (file.diffs.length === 0) {
+      body.createDiv({ cls: "agent-bridge-activity-empty", text: strings.activity.noDetails });
+      return;
+    }
+    for (const block of file.diffs) renderDiffBlock(body, block);
+  }
+
+  private renderCombinedDiffs(container: HTMLElement, blocks: FilesActivityRow["combinedDiffs"]): void {
+    const signature = blocks
+      .map((block) => JSON.stringify({ changes: block.changes ?? [], patch: block.patch?.text ?? "" }))
+      .join("\u001e");
+    if (container.dataset.signature === signature) return;
+    container.dataset.signature = signature;
+    container.empty();
+    if (blocks.length === 0) return;
+    container.createDiv({ cls: "agent-bridge-activity-section-label", text: strings.activity.combinedDiffLabel });
+    for (const block of blocks) renderDiffBlock(container, block);
+  }
+
+  private renderCallRow(el: HTMLElement, row: CallActivityRow, snapshot: ChatSnapshot): void {
+    const presentation = toolCallPresentation(row.entity, snapshot.session?.terminals);
+    el.dataset.category = row.category;
+    el.dataset.status = presentation.status;
+    const label = row.category === "command"
+      ? row.command ?? strings.activity.commandFallback
+      : row.title;
+    this.updateSummary(el, {
+      icon: presentation.icon,
+      label,
+      status: presentation.statusLabel,
+    });
+    const body = el.querySelector<HTMLElement>(".agent-bridge-activity-call-body")!;
+    const signature = JSON.stringify({
+      category: row.category,
+      command: row.category === "command" ? row.command : "",
+      output: presentation.output,
+      terminals: presentation.terminals,
+      diffs: presentation.diffs,
+    });
+    if (body.dataset.signature === signature) return;
+    body.dataset.signature = signature;
+    body.empty();
+    let hasContent = false;
+    if (row.category === "command" && row.command) {
+      hasContent = true;
+      body.createDiv({ cls: "agent-bridge-activity-section-label", text: strings.activity.commandFallback });
+      body.createDiv({ cls: "agent-bridge-activity-command", text: row.command });
+    }
+    if (presentation.output) {
+      hasContent = true;
+      body.createDiv({ cls: "agent-bridge-activity-section-label", text: strings.tool.outputLabel });
+      body.createDiv({ cls: "agent-bridge-activity-output", text: presentation.output });
+    }
+    for (const terminal of presentation.terminals) {
+      hasContent = true;
+      body.createDiv({ cls: "agent-bridge-activity-section-label", text: strings.tool.terminalLabel });
+      const block = body.createDiv({ cls: "agent-bridge-activity-terminal" });
+      block.textContent = terminal.output || terminal.command || strings.tool.noOutput;
+      if (terminal.exitStatus) {
+        block.textContent += `\n${strings.tool.exitStatus}: ${JSON.stringify(terminal.exitStatus)}`;
+      }
+    }
+    for (const diff of presentation.diffs) {
+      hasContent = true;
+      renderDiffBlock(body, diff);
+    }
+    if (!hasContent) {
+      body.createDiv({ cls: "agent-bridge-activity-empty", text: strings.activity.noDetails });
+    }
   }
 
   private renderEntity(el: HTMLElement, entity: SessionEntity, snapshot: ChatSnapshot): void {
@@ -803,15 +1152,7 @@ export class AgentBridgeChatView extends ItemView {
     el.empty();
     el.className = "agent-bridge-entity";
 
-    if (entity.kind === "tool_call") {
-      // Only the summary card is rebuilt on updates. A mounted App keeps its
-      // frame, because moving or re-creating an iframe would reload the App.
-      this.renderToolCall(el, entity, snapshot);
-      return;
-    }
-
-    if (entity.kind === "unknown") return;
-
+    if (entity.kind !== "message") return;
     el.addClass(`agent-bridge-entity-${entity.type.replace(/_/g, "-")}`);
     const text = displayTextOf(entity.content);
     if (entity.type === "agent_thought") {
@@ -972,41 +1313,6 @@ export class AgentBridgeChatView extends ItemView {
   private renderSkillToken(container: HTMLElement, label: string, description?: string): void {
     const token = container.createSpan({ cls: "agent-bridge-skill-token", text: label });
     if (description) setTooltip(token, description);
-  }
-
-  private renderToolCall(el: HTMLElement, entity: Extract<SessionEntity, { kind: "tool_call" }>, snapshot: ChatSnapshot): void {
-    el.className = "agent-bridge-entity agent-bridge-entity-tool";
-    const card = el.ownerDocument.createElement("div");
-    card.className = "agent-bridge-tool";
-    const presentation = toolCallPresentation(entity, snapshot.session?.terminals);
-    card.dataset.status = presentation.status;
-    const head = card.createDiv({ cls: "agent-bridge-tool-head" });
-    const icon = head.createSpan({ cls: "agent-bridge-tool-icon" });
-    setIcon(icon, presentation.icon);
-    head.createSpan({ cls: "agent-bridge-tool-title", text: entity.title?.trim() || strings.tool.fallbackTitle });
-    head.createSpan({
-      cls: "agent-bridge-tool-status",
-      text: presentation.statusLabel,
-    });
-    if (presentation.output) {
-      const details = card.createEl("details", { cls: "agent-bridge-tool-output" });
-      details.createEl("summary", { text: strings.tool.outputLabel });
-      details.createEl("pre").textContent = presentation.output;
-    }
-    for (const terminal of presentation.terminals) {
-      const details = card.createEl("details", { cls: "agent-bridge-tool-output" });
-      details.open = terminal.open;
-      details.createEl("summary", { text: strings.tool.terminalLabel });
-      const pre = details.createEl("pre");
-      pre.textContent = terminal.output || terminal.command || strings.tool.noOutput;
-      if (terminal.exitStatus) {
-        pre.textContent += `\n${strings.tool.exitStatus}: ${JSON.stringify(terminal.exitStatus)}`;
-      }
-    }
-    for (const diff of presentation.diffs) renderDiffBlock(card, diff);
-    const previous = el.firstElementChild;
-    if (previous) previous.replaceWith(card);
-    else el.appendChild(card);
   }
 
   /**

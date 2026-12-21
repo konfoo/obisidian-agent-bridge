@@ -51,6 +51,7 @@ English | [日本語](README.ja.md)
 ### As an Obsidian user
 
 - Chat with an ACP v2 agent in the right sidebar.
+- Thoughts and tool calls between messages are grouped into collapsible activity summaries; expand a summary to see counts and the commands, file changes, diffs, searches, skills, and tool output in order.
 - Steer an active turn: add instructions to the running turn or queue them for the next turn.
 - Reference vault notes with `[[`, attach images, and insert task buttons in notes.
 - Answer permissions and questions inline.

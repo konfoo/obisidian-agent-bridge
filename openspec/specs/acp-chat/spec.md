@@ -785,3 +785,175 @@ Background work SHALL NOT change the session's foreground state, count as active
 #### Scenario: Background updates do not activate foreground
 - **WHEN** background terminals, tool calls, or subagents emit updates while foreground is idle
 - **THEN** the foreground state stays idle
+
+### Requirement: Contiguous agent work forms collapsible activity groups
+
+The chat SHALL group each maximal contiguous run of agent thoughts and tool calls between visibly displayed conversation entities into one activity disclosure. User messages, non-empty agent or session messages, and visible notices SHALL break a run. Activity groups and nested details SHALL start collapsed in running and settled sessions and SHALL open only through user activation.
+
+#### Scenario: Mixed work between messages is one group
+- **WHEN** an assistant turn contains thoughts and tool calls between two visible messages
+- **THEN** the chat shows one collapsed activity disclosure between those messages
+
+#### Scenario: Visible messages break groups
+- **WHEN** visible agent text separates earlier and later tool calls
+- **THEN** the earlier and later calls appear in separate activity disclosures and the text remains outside both disclosures
+
+#### Scenario: A running group starts collapsed
+- **WHEN** the current foreground turn is still running and has active tool work
+- **THEN** its activity disclosure starts collapsed and its summary shows the running state
+
+#### Scenario: Settled and restored groups start collapsed
+- **WHEN** a turn finishes or session history is restored
+- **THEN** its activity groups start collapsed unless the user opened them during the current live view
+
+### Requirement: Activity summaries count only present work types
+
+An activity summary SHALL show localized count labels only for categories present: file changes, commands, web searches, skills, and tools. File changes SHALL count unique reported file paths in the group, with each pathless file-changing call counted once. Failed and cancelled calls SHALL stay in their category count, and a failed count SHALL appear only when failed calls exist. Summaries SHALL omit command text, tool titles, and zero-count categories.
+
+#### Scenario: Present categories are counted
+- **WHEN** a group contains two changed files, three commands, one explicit web search, one explicit skill load, and two other tools
+- **THEN** the summary shows those five counts in that fixed category order with no zero-count category
+
+#### Scenario: Repeated edits to one file count once
+- **WHEN** several file-changing calls in the same group report the same file path
+- **THEN** the file-change count for that path is one, while distinct file paths each count once
+
+#### Scenario: Pathless file changes count individually
+- **WHEN** a group contains two file-changing calls that report no file path
+- **THEN** the file-change count increases by two
+
+#### Scenario: Failed and cancelled calls remain counted
+- **WHEN** a group includes a failed command and a cancelled file change
+- **THEN** both remain in their category counts and the summary shows a failed count of one
+
+#### Scenario: Summary omits work details
+- **WHEN** a command has long command text and a tool has a descriptive title
+- **THEN** the collapsed summary contains neither the command text nor the tool title
+
+### Requirement: Activity classification uses explicit protocol evidence
+
+The chat SHALL classify each tool call into one count category from explicit protocol data. Evidence precedence SHALL be command, then file change, then an explicit structured identifier for web search or skill use; remaining calls SHALL be tools. Generic `search`/`fetch` kinds, free-form descriptions, and user-attached skill blocks SHALL NOT identify web search or skill execution.
+
+#### Scenario: Command evidence classifies a call
+- **WHEN** a tool call has terminal content or an `execute` tool kind
+- **THEN** the call is counted as a command even when its title is ambiguous
+
+#### Scenario: File-change evidence classifies a call
+- **WHEN** a tool call reports diff content or an `edit`, `delete`, or `move` kind without command evidence
+- **THEN** the call is counted as a file change
+
+#### Scenario: Command evidence wins over file-change evidence
+- **WHEN** one tool call has both command evidence and diff content
+- **THEN** the call is counted once as a command
+
+#### Scenario: Only explicit identifiers count as web search or skill use
+- **WHEN** a tool call has a structured tool identifier that explicitly names web search or skill loading
+- **THEN** it is counted in that category, while a generic `search` or `fetch` call remains a tool
+
+#### Scenario: User-attached skills are not skill execution
+- **WHEN** a user message includes an attached skill block but no explicit skill-loading tool call exists
+- **THEN** the skill category count is absent
+
+#### Scenario: Unclassified calls remain tools
+- **WHEN** a tool call has no recognized kind, identifier, terminal content, or diff content
+- **THEN** it is counted and displayed as a tool rather than dropped
+
+### Requirement: Thought-only activity becomes one reasoning disclosure
+
+A contiguous run of thoughts without tool calls SHALL NOT show an outer activity group and SHALL show one collapsed reasoning disclosure labeled with its thought count. Consecutive thoughts inside an activity group SHALL merge into one nested reasoning disclosure, while thoughts separated by another activity or a group boundary SHALL remain separate.
+
+#### Scenario: A thought-only run has no outer group
+- **WHEN** a message boundary is followed by three consecutive thoughts and then another message boundary
+- **THEN** the chat shows one collapsed reasoning disclosure labeled with three thoughts and no outer activity disclosure
+
+#### Scenario: Consecutive thoughts nest inside a group
+- **WHEN** an activity group starts with two consecutive thoughts followed by a tool call
+- **THEN** opening the group shows one nested reasoning disclosure labeled with two thoughts followed by the tool row
+
+#### Scenario: Separated thoughts stay separate
+- **WHEN** a tool call occurs between two thoughts in the same group
+- **THEN** opening the group shows a reasoning disclosure, the tool row, and another reasoning disclosure in that order
+
+### Requirement: Expanded activity preserves order and groups adjacent files
+
+Opening an activity group SHALL show activities in original order, merging only adjacent file-changing calls into one file list and keeping other calls as individual rows. File rows SHALL show reported operation and path and open to their diff without duplicating unseparable multi-file blocks. Closed command rows SHALL show a truncated command and status; opening one SHALL show the full command and output.
+
+#### Scenario: Original activity order is preserved
+- **WHEN** a group contains a command, a file change, a web search, another file change, and another command
+- **THEN** opening the group shows those activities in that order without collecting them by category
+
+#### Scenario: Adjacent file changes share one file list
+- **WHEN** consecutive file-changing calls edit the same or different files
+- **THEN** opening the group shows one file list with one row per unique file in first-seen order, and opening a file shows its reported diffs across those calls in order
+
+#### Scenario: Non-adjacent file changes stay separate
+- **WHEN** a command or other non-file activity separates two file-changing calls
+- **THEN** opening the group keeps separate file lists on either side of that activity
+
+#### Scenario: An unseparable multi-file diff is shown once
+- **WHEN** one reported diff block covers several files and its per-file patches cannot be separated safely
+- **THEN** the file list shows that reported block once and does not duplicate it under each file row
+
+#### Scenario: A pathless file change remains visible
+- **WHEN** a file-changing call reports no file path
+- **THEN** its file list contains one generic row for that call and the file-change count includes it
+
+#### Scenario: Commands show detail only when opened
+- **WHEN** a command call has command text and output
+- **THEN** its closed row shows a truncated command and localized status, and opening it shows the full command and output
+
+#### Scenario: Other activities remain individual rows
+- **WHEN** a group contains consecutive web searches, skills, or other tools
+- **THEN** each call remains its own row with its status and opens to its reported output, image, terminal, or diff content
+
+### Requirement: Streaming updates preserve disclosure state and reading position
+
+Each activity group, reasoning disclosure, file list, file row, and tool row SHALL keep a stable identity derived from its first contributing entity or file. User open state SHALL survive entity appends, status transitions, output, diff, and terminal updates, and changing counts; new disclosures SHALL start collapsed. Updates SHALL preserve scroll anchoring, follow-bottom behavior, and keyboard focus on unchanged summaries.
+
+#### Scenario: An open group stays open during updates
+- **WHEN** the user opens a running activity group and its tool status, counts, or output later change
+- **THEN** the group stays open and the updated summary and rows appear in place
+
+#### Scenario: New work appends inside an open group
+- **WHEN** another tool call is added to an activity group the user already opened
+- **THEN** the group stays open and the new row appears in execution order, with its own nested details collapsed
+
+#### Scenario: A later group starts collapsed
+- **WHEN** visible agent text ends an opened group and later activity starts a new group
+- **THEN** the new group starts collapsed
+
+#### Scenario: Follow-bottom is preserved
+- **WHEN** the reader is at the bottom while activity summaries update during streaming
+- **THEN** the transcript stays at the bottom
+
+#### Scenario: Earlier reading position is preserved
+- **WHEN** the reader is viewing earlier content while activity below updates its height
+- **THEN** the visible earlier content remains anchored
+
+#### Scenario: Focus survives updates
+- **WHEN** keyboard focus is on an existing summary whose group receives a tool status or output update
+- **THEN** focus remains on that summary instead of moving to a rebuilt element
+
+### Requirement: Activity disclosures are accessible and adapt to narrow widths
+
+Activity and nested disclosures SHALL provide keyboard-operable expanded and collapsed state to assistive technology. Each summary's accessible name SHALL include its visible labels, counts, failed count, and running state when present. Summaries SHALL NOT contain links or buttons, status SHALL be conveyed by text as well as icon or color, and expanded content SHALL wrap or scroll inside its own block without making the chat pane scroll horizontally.
+
+#### Scenario: Keyboard and assistive technology use a group disclosure
+- **WHEN** focus reaches a collapsed activity summary and the user activates it with a standard disclosure key
+- **THEN** assistive technology reports collapsed before activation and expanded after, with the summary counts and failed count in its accessible name
+
+#### Scenario: Summaries contain no nested interactive controls
+- **WHEN** an activity group contains file rows or tool details with interactive controls
+- **THEN** those controls appear only in the expanded body and not inside the group summary
+
+#### Scenario: Status is not conveyed by color alone
+- **WHEN** a command or tool call has failed or cancelled status
+- **THEN** a localized status text accompanies the failure or cancellation styling
+
+#### Scenario: Running state is announced
+- **WHEN** an activity group is running
+- **THEN** its summary has a spinner and exposes a localized running label in its accessible name
+
+#### Scenario: Narrow panes keep content reachable
+- **WHEN** the chat pane is narrow and a command, path, or tool detail is long
+- **THEN** the label truncates only in the collapsed row, opening it reveals the full value, and expanded content does not widen the chat pane into horizontal scrolling

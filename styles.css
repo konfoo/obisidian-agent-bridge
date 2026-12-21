@@ -74,10 +74,15 @@
 .agent-bridge-scroller {
   flex: 1;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   overflow-anchor: none;
   scrollbar-gutter: stable;
   padding: var(--size-4-3);
+}
+
+.agent-bridge-timeline {
+  min-width: 0;
 }
 
 .agent-bridge-banners:empty,
@@ -155,6 +160,214 @@
 .agent-bridge-thought-text {
   margin-top: var(--size-2-2);
   white-space: pre-wrap;
+}
+
+/* Activity groups (thoughts and tool calls between visible messages) */
+
+.agent-bridge-visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.agent-bridge-activity {
+  min-width: 0;
+  max-width: 100%;
+  margin-bottom: var(--size-4-3);
+  font-size: var(--font-ui-small);
+}
+
+.agent-bridge-activity-row {
+  min-width: 0;
+}
+
+.agent-bridge-activity > summary,
+.agent-bridge-activity-row > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  min-width: 0;
+  padding: var(--size-2-1) var(--size-2-2);
+  border-radius: var(--radius-s);
+  color: var(--text-muted);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.agent-bridge-activity > summary::-webkit-details-marker,
+.agent-bridge-activity-row > summary::-webkit-details-marker {
+  display: none;
+}
+
+.agent-bridge-activity > summary::before,
+.agent-bridge-activity-row > summary::before {
+  content: "";
+  flex: none;
+  width: 0;
+  height: 0;
+  border-top: 3px solid transparent;
+  border-bottom: 3px solid transparent;
+  border-left: 4px solid currentColor;
+  opacity: 0.65;
+  transition: transform 120ms ease;
+}
+
+.agent-bridge-activity[open] > summary::before,
+.agent-bridge-activity-row[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.agent-bridge-activity > summary:hover,
+.agent-bridge-activity-row > summary:hover {
+  background: var(--background-modifier-hover);
+}
+
+.agent-bridge-activity summary:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 1px;
+}
+
+.agent-bridge-activity-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+}
+
+.agent-bridge-activity-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-bridge-activity[open] > summary .agent-bridge-activity-label,
+.agent-bridge-activity-row[open] > summary .agent-bridge-activity-label {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.agent-bridge-activity-status {
+  flex: none;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+}
+
+.agent-bridge-activity-status:empty,
+.agent-bridge-activity-running:empty {
+  display: none;
+}
+
+.agent-bridge-activity[data-running="true"] > summary .agent-bridge-activity-icon svg,
+.agent-bridge-activity-call[data-status="in_progress"] > summary .agent-bridge-activity-icon svg {
+  animation: agent-bridge-spin 1s linear infinite;
+}
+
+.agent-bridge-activity-call[data-status="in_progress"] > summary .agent-bridge-activity-icon {
+  color: var(--interactive-accent);
+}
+
+.agent-bridge-activity-call[data-status="completed"] > summary .agent-bridge-activity-icon {
+  color: var(--text-success);
+}
+
+.agent-bridge-activity-call[data-status="failed"] > summary .agent-bridge-activity-icon,
+.agent-bridge-activity-call[data-status="failed"] > summary .agent-bridge-activity-status {
+  color: var(--text-error);
+}
+
+.agent-bridge-activity-body,
+.agent-bridge-activity-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-2);
+  min-width: 0;
+  margin-top: var(--size-2-2);
+  margin-left: var(--size-4-2);
+  padding-left: var(--size-4-2);
+  border-left: 2px solid var(--background-modifier-border);
+}
+
+.agent-bridge-activity-file-list,
+.agent-bridge-activity-combined {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-2);
+  min-width: 0;
+}
+
+.agent-bridge-activity-combined:empty {
+  display: none;
+}
+
+.agent-bridge-activity-file > summary .agent-bridge-activity-label {
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+}
+
+.agent-bridge-activity-thought-text,
+.agent-bridge-reasoning-body .agent-bridge-thought-text {
+  margin-top: 0;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-bridge-activity-section-label {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.agent-bridge-activity-command,
+.agent-bridge-activity-output,
+.agent-bridge-activity-terminal {
+  box-sizing: border-box;
+  max-width: 100%;
+  max-height: 260px;
+  margin: 0;
+  padding: var(--size-2-3) var(--size-4-2);
+  overflow-x: hidden;
+  overflow-y: auto;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  font-family: var(--font-monospace);
+  font-size: var(--font-smaller);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+}
+
+.agent-bridge-activity-empty {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  font-style: italic;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-bridge-activity > summary::before,
+  .agent-bridge-activity-row > summary::before {
+    transition: none;
+  }
+
+  .agent-bridge-activity[data-running="true"] > summary .agent-bridge-activity-icon svg,
+  .agent-bridge-activity-call[data-status="in_progress"] > summary .agent-bridge-activity-icon svg,
+  .agent-bridge-tool[data-status="in_progress"] .agent-bridge-tool-icon svg {
+    animation: none;
+  }
 }
 
 /* Tool calls */
@@ -755,11 +968,11 @@
 }
 
 .agent-bridge-diff-line.is-add {
-  background: var(--background-modifier-success);
+  background: color-mix(in srgb, var(--background-modifier-success) 12%, var(--background-primary));
 }
 
 .agent-bridge-diff-line.is-remove {
-  background: var(--background-modifier-error);
+  background: color-mix(in srgb, var(--background-modifier-error) 12%, var(--background-primary));
 }
 
 .agent-bridge-diff-line.is-hunk {

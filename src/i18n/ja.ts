@@ -193,6 +193,28 @@ export const ja: StringCatalog = {
     unsupported: "このエージェントはスキルの指定に対応していません。",
     singleOnly: "このエージェントは1つのスキルだけ指定できます。",
   },
+  activity: {
+    files: (count: number): string => `ファイル変更 ${count}件`,
+    commands: (count: number): string => `コマンド ${count}件`,
+    webSearches: (count: number): string => `Web検索 ${count}件`,
+    skills: (count: number): string => `スキル ${count}件`,
+    tools: (count: number): string => `ツール ${count}件`,
+    failed: (count: number): string => `失敗 ${count}件`,
+    running: "実行中",
+    thoughts: (count: number): string => `思考 ${count}件`,
+    commandFallback: "コマンド",
+    fileChangeFallback: "ファイル変更",
+    combinedDiffLabel: "まとめた差分",
+    noDetails: "詳細はありません",
+    operations: {
+      modify: "変更",
+      edit: "編集",
+      delete: "削除",
+      move: "移動",
+      create: "作成",
+      copy: "コピー",
+    },
+  },
   background: {
     heading: "バックグラウンド作業",
     kinds: {
