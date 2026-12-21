@@ -1,6 +1,6 @@
 {
   "name": "obsidian-agent-bridge",
-  "version": "1.0.0-beta.3",
+  "version": "1.0.0-beta.4",
   "description": "Chat with ACP agents such as Codex inside Obsidian.",
   "private": true,
   "type": "module",
