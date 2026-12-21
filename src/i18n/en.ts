@@ -66,6 +66,7 @@ export const en = {
     terminalLabel: "Terminal",
     exitStatus: "Exit status",
     noOutput: "(no output)",
+    errorLabel: "Error",
   },
   thought: "Reasoning",
   transcript: {

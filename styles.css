@@ -351,6 +351,10 @@
   user-select: text;
 }
 
+.agent-bridge-activity-error {
+  color: var(--text-error);
+}
+
 .agent-bridge-activity-empty {
   color: var(--text-faint);
   font-size: var(--font-ui-smaller);

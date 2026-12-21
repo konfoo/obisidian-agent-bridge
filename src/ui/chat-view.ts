@@ -1112,6 +1112,7 @@ export class AgentBridgeChatView extends ItemView {
       category: row.category,
       command: row.category === "command" ? row.command : "",
       output: presentation.output,
+      failure: presentation.failure ?? "",
       terminals: presentation.terminals,
       diffs: presentation.diffs,
     });
@@ -1141,6 +1142,14 @@ export class AgentBridgeChatView extends ItemView {
     for (const diff of presentation.diffs) {
       hasContent = true;
       renderDiffBlock(body, diff);
+    }
+    if (presentation.failure) {
+      hasContent = true;
+      body.createDiv({ cls: "agent-bridge-activity-section-label", text: strings.tool.errorLabel });
+      body.createDiv({
+        cls: "agent-bridge-activity-output agent-bridge-activity-error",
+        text: presentation.failure,
+      });
     }
     if (!hasContent) {
       body.createDiv({ cls: "agent-bridge-activity-empty", text: strings.activity.noDetails });

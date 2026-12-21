@@ -70,6 +70,12 @@ describe("localized rendering helpers", () => {
     expect(displayTextOf(content)).toBe("[添付: Note]");
   });
 
+  it("localizes the tool error label for English and Japanese", () => {
+    expect(strings.tool.errorLabel).toBe("Error");
+    setLanguage("ja");
+    expect(strings.tool.errorLabel).toBe("エラー");
+  });
+
   it("keeps API errors in English", () => {
     setLanguage("ja");
     expect(validateTaskRequest({ prompt: "" })).toBe("Specify what to run in prompt.");

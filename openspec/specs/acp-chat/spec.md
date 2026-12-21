@@ -957,3 +957,39 @@ Activity and nested disclosures SHALL provide keyboard-operable expanded and col
 #### Scenario: Narrow panes keep content reachable
 - **WHEN** the chat pane is narrow and a command, path, or tool detail is long
 - **THEN** the label truncates only in the collapsed row, opening it reveals the full value, and expanded content does not widen the chat pane into horizontal scrolling
+
+### Requirement: Failed tool calls show reported failure details
+
+The chat SHALL display failure details reported for a tool call whose effective status is `failed`, using standard ACP `content`, terminal output, and readable `rawOutput` when it adds information not already shown. `rawOutput` details SHALL appear as plain text under a localized error label and SHALL be bounded when very large. The chat SHALL NOT add a failure-specific placeholder or synthesize a reason when none was reported, and SHALL NOT display `rawOutput` for non-failed calls.
+
+#### Scenario: Failed call content includes error text
+- **WHEN** a failed tool call reports error text in standard ACP `content`
+- **THEN** the expanded tool detail displays that text as the tool output
+
+#### Scenario: Failed call reports failure only in rawOutput
+- **WHEN** a failed tool call has no displayable content and reports a non-empty error string or JSON value in `rawOutput`
+- **THEN** the expanded tool detail shows the readable failure text under the localized error label
+
+#### Scenario: Error object in rawOutput exposes its message
+- **WHEN** a failed tool call reports `rawOutput` as a JSON object containing an error with a message
+- **THEN** the expanded tool detail shows that message as failure detail without raw protocol wrappers
+
+#### Scenario: Failure text already shown in content is not repeated
+- **WHEN** the failure text derived from `rawOutput` already appears in the displayed content or terminal output
+- **THEN** the expanded tool detail does not repeat that text in a separate error section
+
+#### Scenario: Very large rawOutput detail is bounded
+- **WHEN** a failed tool call reports very large readable text in `rawOutput`
+- **THEN** the displayed failure detail is capped and visibly ends with an ellipsis
+
+#### Scenario: Failed call has no reported details
+- **WHEN** a failed tool call reports neither displayable content nor readable `rawOutput`
+- **THEN** the chat does not display a failure-specific "not reported" placeholder or synthetic reason
+
+#### Scenario: Non-failed call ignores rawOutput
+- **WHEN** a pending, in-progress, completed, paused, or cancelled tool call carries `rawOutput`
+- **THEN** the chat does not display that `rawOutput` as failure detail
+
+#### Scenario: Error label follows the interface language
+- **WHEN** the interface language is English or Japanese and failure detail is displayed
+- **THEN** the failure detail uses the localized error label for that language

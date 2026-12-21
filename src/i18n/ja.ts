@@ -65,6 +65,7 @@ export const ja: StringCatalog = {
     terminalLabel: "ターミナル",
     exitStatus: "終了状態",
     noOutput: "(出力なし)",
+    errorLabel: "エラー",
   },
   thought: "思考過程",
   transcript: {
