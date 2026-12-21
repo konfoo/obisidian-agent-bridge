@@ -9,6 +9,7 @@ import {
 } from "../session/state";
 import { strings } from "../i18n";
 import { exportTextOf } from "./message-text";
+import { renderFileChanges, type ExportPathResolver, type RenderedFileChange } from "./export-changes";
 
 export interface TranscriptMeta {
   agentName?: string;
@@ -17,6 +18,8 @@ export interface TranscriptMeta {
   exportedAt?: Date;
   /** Rewrites `[[Note]]` links, normally to a vault-wide path. */
   normalizeLinks?: (text: string) => string;
+  /** Resolves a reported file-change path for linking and diff eligibility. */
+  resolvePath?: ExportPathResolver;
 }
 
 function isUserMessage(entity: SessionEntity): entity is Extract<SessionEntity, { kind: "message" }> {
@@ -237,37 +240,42 @@ export function sessionToMarkdown(state: SessionState, meta: TranscriptMeta = {}
     "---",
   ];
   const body: string[] = [`# ${title}`];
-  let index = 0;
-  while (index < state.entities.length) {
-    const entity = state.entities[index];
-    if (!entity) break;
-    if (isUserMessage(entity)) {
-      const bounds = turnRange(state.entities, entity.id);
-      if (bounds) {
-        const turn = turnMarkdown(state, entity.id, meta);
-        if (turn) body.push(turn);
-        index = bounds.end;
-        continue;
+  let pendingFileChanges: RenderedFileChange[] = [];
+  const flushFileChanges = (): void => {
+    if (pendingFileChanges.length === 0) return;
+    let list = "";
+    pendingFileChanges.forEach((item, index) => {
+      if (index > 0) {
+        const previous = pendingFileChanges[index - 1]!;
+        list += previous.hasCallout || item.hasCallout ? "\n\n" : "\n";
       }
-    }
-    if (entity.kind === "tool_call") {
-      const output = entityMarkdown(entity, state.terminals);
-      const heading = entity.title?.trim() || strings.tool.fallbackTitle;
-      body.push(`### ${strings.transcript.tool(heading)}\n\n${output}`);
-    } else if (entity.kind === "message" && entity.type !== "agent_thought") {
+      list += item.markdown;
+    });
+    body.push(`## ${strings.transcript.fileChanges}\n\n${list}`);
+    pendingFileChanges = [];
+  };
+
+  for (const entity of state.entities) {
+    if (entity.kind === "message") {
+      if (entity.type === "agent_thought") continue;
       const text = entity.type === "user_message"
         ? userMessageMarkdown(entity.content, meta.normalizeLinks)
-        : entityMarkdown(entity, state.terminals);
-      if (text) {
-        const heading = entity.type === "user_message"
-          ? strings.transcript.user
-          : entity.type === "agent_message"
-            ? strings.transcript.assistant
-            : strings.transcript.message;
-        body.push(`## ${heading}\n\n${text}`);
-      }
+        : exportTextOf(entity.content).trim();
+      if (!text) continue;
+      flushFileChanges();
+      const heading = entity.type === "user_message"
+        ? strings.transcript.user
+        : entity.type === "agent_message"
+          ? strings.transcript.assistant
+          : strings.transcript.message;
+      body.push(`## ${heading}\n\n${text}`);
+      continue;
     }
-    index += 1;
+    if (entity.kind === "tool_call") {
+      const items = renderFileChanges(entity, meta.resolvePath);
+      if (items.length > 0) pendingFileChanges.push(...items);
+    }
   }
+  flushFileChanges();
   return `${frontmatter.join("\n")}\n\n${body.join("\n\n")}\n`;
 }

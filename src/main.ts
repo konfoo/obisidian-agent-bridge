@@ -13,7 +13,7 @@ import {
   type PluginManifest,
   type WorkspaceLeaf,
 } from "obsidian";
-import { mkdirSync } from "node:fs";
+import { lstatSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   AgentConnection,
@@ -37,6 +37,7 @@ import {
 import { parseKeyValue, parseLines } from "./settings-parsers";
 import { type SessionState, type SessionUsage } from "./session/state";
 import { type MomentLike, resolveExportDestination } from "./export-template";
+import { resolveVaultPathCandidate } from "./export-paths";
 import { sessionToMarkdown, type TranscriptMeta } from "./ui/transcript";
 import { noteLinkPath, replaceWikiLinks } from "./wiki/links";
 import { AgentBridgeChatView, VIEW_TYPE_AGENT_BRIDGE } from "./ui/chat-view";
@@ -684,7 +685,29 @@ export default class AgentBridgePlugin extends Plugin {
         const file = this.app.metadataCache.getFirstLinkpathDest(target, linkBase);
         return file ? noteLinkPath(file.path) : null;
       });
-    const markdown = sessionToMarkdown(state, { ...meta, startedAt, exportedAt: now, normalizeLinks });
+    const vaultRoot = this.resolveVaultRoot();
+    const resolvePath = (reportedPath: string): { kind: "note" | "other"; linkPath?: string } => {
+      if (!vaultRoot) return { kind: "other" };
+      const candidate = resolveVaultPathCandidate(reportedPath, vaultRoot, state.cwd);
+      if (!candidate) return { kind: "other" };
+      try {
+        const stats = lstatSync(candidate.absolutePath);
+        if (stats.isSymbolicLink() || !stats.isFile()) return { kind: "other" };
+      } catch {
+        return { kind: "other" };
+      }
+      const file = this.app.vault.getAbstractFileByPath(candidate.vaultPath);
+      if (!(file instanceof TFile)) return { kind: "other" };
+      if (file.extension.toLowerCase() !== "md") return { kind: "other" };
+      return { kind: "note", linkPath: noteLinkPath(file.path) };
+    };
+    const markdown = sessionToMarkdown(state, {
+      ...meta,
+      startedAt,
+      exportedAt: now,
+      normalizeLinks,
+      resolvePath,
+    });
 
     let path: string;
     if (cached) {

@@ -74,6 +74,10 @@ export const en = {
     message: "Message",
     tool: (title: string): string => `Tool: ${title}`,
     untitled: "Untitled conversation",
+    fileChanges: "File changes",
+    diffTitle: "Diff",
+    diffOmitted: (count: number): string =>
+      count === 1 ? "… 1 line omitted" : `… ${count} lines omitted`,
   },
   export: {
     button: "Export to Markdown",

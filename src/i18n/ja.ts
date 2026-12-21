@@ -73,6 +73,9 @@ export const ja: StringCatalog = {
     message: "メッセージ",
     tool: (title: string): string => `ツール: ${title}`,
     untitled: "無題の会話",
+    fileChanges: "ファイル変更",
+    diffTitle: "差分",
+    diffOmitted: (count: number): string => `… ${count} 行を省略`,
   },
   export: {
     button: "Markdown に書き出す",

@@ -240,7 +240,15 @@ path:"Agent Bridge" [model_id:gpt-6-luna]
 
 Each session is exported as one Markdown note. Both automatic and manual export update the existing note for the same session.
 
-The body is the conversation log. The frontmatter records information useful for daily notes and reviews.
+The body contains the session title, conversation messages, and reported file changes. Agent reasoning, tool output, tool status, and input arguments are omitted.
+
+- File changes are listed per tool call in chronological order with localized operation labels. Repeated edits to the same file stay separate entries
+- Destinations that resolve to an existing Markdown note in the vault become `[[folder/Note]]` links. Deleted targets, pre-move source paths, external paths, and non-note files are written as inline code
+- Diffs are included only for `modify` changes to existing Markdown notes when the reported patch is safely attributable to that path and interpretable as unified diff content. New, delete, move, copy, binary, image, directory, symlink, external, missing, unknown-operation, and unattributable changes show only the operation and path
+- Eligible diffs render as collapsed foldable callouts capped at 400 lines, with a localized omitted-line note. Export checks paths directly and does not scan the vault, read file contents, or reconstruct missing diffs
+- Re-exporting a session rewrites the complete body, so details omitted by the current export rules do not linger from earlier exports
+
+The frontmatter records information useful for daily notes and reviews.
 
 | Field | Description |
 | --- | --- |
