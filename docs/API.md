@@ -415,7 +415,21 @@ Agent Bridge's own task UI and notices are not a task list. Callers that use
 ## Notifications
 
 When a task needs user action, Agent Bridge can show a persistent notice with
-the task title and a "タスクを開く" button. Clicking it calls `focus()`.
+the task title and a "タスクを開く" button. While the task stays waiting, its
+pending content is updated in place. Clicking the button calls `focus()` and
+dismisses the notice for that pending action; later synchronization does not
+recreate it. A new pending action or a later waiting episode can show a notice
+again according to `notify`.
+
+Notice text is limited for display to 60 Unicode code points for the task name,
+80 for the pending title, and 120 for the pending message, including a trailing
+`…` when shortened. Task state and API snapshots keep the full values. Long
+unbroken notice text wraps within the notice width. Waiting notices have fixed
+outer dimensions of 320×116 CSS pixels regardless of content, with a four-line
+title-and-content area using a shared 16px line height. The title is limited to
+two lines; a one-line title shows up to three lines of pending content, and a
+two-line title shows up to two lines. The title and open button stay visible,
+and pending content that does not fit is clipped without horizontal overflow.
 
 `notify` controls these waiting notices only; it does not affect `subscribe()`
 or terminal notices.
@@ -425,6 +439,8 @@ or terminal notices.
 | `always` | Show a waiting notice whenever the task is waiting. |
 | `when-hidden` | Show a waiting notice only when the task's chat is not the active view. Default. |
 | `none` | Never show a waiting notice. |
+
+Opening a notice dismisses it for the current pending action in every mode.
 
 Use `none` when the calling plugin already displays "waiting" in its own UI. Use
 `when-hidden` when the caller has no UI of its own, or only displays it while a

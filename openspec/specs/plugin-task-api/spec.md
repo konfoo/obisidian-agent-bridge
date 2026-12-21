@@ -229,3 +229,107 @@ Errors returned through the plugin API SHALL be English regardless of the interf
 
 - **WHEN** a Japanese interface rejects an invalid task request
 - **THEN** the API error is still English
+
+### Requirement: Waiting notices update in place
+
+While a task remains waiting, Agent Bridge SHALL keep one waiting notice per task and update its pending content in place when the pending title or message changes. Synchronization with unchanged content SHALL leave the existing notice untouched. The notice SHALL still be hidden when the task leaves waiting, when `notify` is `none`, or when `when-hidden` applies and the task view is active.
+
+#### Scenario: Pending content changes while waiting
+- **WHEN** the pending title or message changes for a task that already has a waiting notice
+- **THEN** the existing notice is updated in place and is not hidden or replaced by a new notice
+
+#### Scenario: Pending content length changes greatly while waiting
+- **WHEN** the pending title or message changes from short text to over-limit long text, or from over-limit long text back to short text, for a task that already has a waiting notice
+- **THEN** the existing notice is updated in place with the bounded display text and is not hidden, resized, or replaced by a new notice
+
+#### Scenario: Unchanged synchronization leaves the notice untouched
+- **WHEN** task subscription or active-view synchronization runs with the same waiting state and notice content
+- **THEN** the existing waiting notice remains visible without being hidden, updated, or recreated
+
+#### Scenario: Waiting ends
+- **WHEN** a task with a waiting notice stops waiting
+- **THEN** Agent Bridge hides the waiting notice
+
+#### Scenario: Waiting notice is suppressed
+- **WHEN** a waiting task uses `notify: "none"`
+- **THEN** Agent Bridge does not show a waiting notice
+
+#### Scenario: Waiting notices show only when hidden without dismissal
+- **WHEN** a waiting task using `notify: "when-hidden"` becomes the active view and later becomes hidden again without the notice being opened
+- **THEN** Agent Bridge hides the notice while active and shows it again when hidden
+
+### Requirement: Waiting notice text is bounded
+
+Waiting notices SHALL limit notice display text to 60 Unicode code points for the task name, 80 for the pending title, and 120 for the pending message. When the display value exceeds its limit, Agent Bridge SHALL truncate it and append a trailing `…` counted within the limit. Truncation SHALL apply only to the notice display and SHALL NOT modify the full task, pending, or API values.
+
+#### Scenario: Display text is at the limit
+- **WHEN** the task name, pending title, or pending message is exactly 60, 80, or 120 Unicode code points
+- **THEN** the notice display text includes that full value without an ellipsis
+
+#### Scenario: Display text exceeds the limit
+- **WHEN** the task name, pending title, or pending message is longer than its display limit
+- **THEN** the notice display text includes at most that many Unicode code points including a trailing `…`
+
+#### Scenario: Truncation does not split Unicode code points
+- **WHEN** text containing surrogate-pair characters such as emoji exceeds its display limit
+- **THEN** the notice truncates by Unicode code points without producing an unpaired surrogate
+
+#### Scenario: Underlying task values stay complete
+- **WHEN** a waiting task has over-limit task name or pending text
+- **THEN** the notice displays the bounded text while the task snapshot and pending action keep the full values
+
+### Requirement: Waiting notices have fixed dimensions
+
+Waiting notices SHALL have a fixed outer size of 320 by 116 CSS pixels regardless of displayed text, wrapping, line breaks, or in-place content updates. The task title and open button SHALL remain visible. Pending content that does not fit within the available area SHALL be clipped vertically rather than resizing the notice, and SHALL NOT cause horizontal overflow. Long unbroken pending text SHALL wrap within the notice width before any vertical clipping.
+
+#### Scenario: Notice dimensions stay fixed across content changes
+- **WHEN** waiting notice pending content changes between short and long text, including line breaks and unbroken tokens
+- **THEN** the outer notice remains 320 by 116 CSS pixels and is not resized or recreated
+
+#### Scenario: Overflowing notice content is clipped without resizing
+- **WHEN** bounded pending content exceeds its available two or three lines
+- **THEN** the excess text is hidden, the outer notice remains 320 by 116 CSS pixels, and the title and open button remain visible
+
+#### Scenario: Long unbroken text wraps within the fixed width
+- **WHEN** the notice displays an over-limit pending message containing an unbroken token
+- **THEN** the text wraps within the notice width without horizontal overflow and is clipped vertically only if it exceeds its available lines
+
+### Requirement: Waiting notices use a four-line title and content budget
+
+Waiting notices SHALL show the task title and pending content in a fixed four-line area using a common line height. The title SHALL be limited to at most two displayed lines. A one-line title SHALL leave three lines for pending content, and a two-line title SHALL leave two lines for pending content.
+
+#### Scenario: One-line title shows three content lines
+- **WHEN** the task title fits on one displayed line
+- **THEN** the title occupies one line and pending content has three lines available within the fixed four-line area
+
+#### Scenario: Two-line title shows two content lines
+- **WHEN** the task title wraps to two displayed lines
+- **THEN** the title occupies two lines and pending content has two lines available within the fixed four-line area
+
+#### Scenario: Title is limited to two lines
+- **WHEN** the bounded task title would wrap beyond two displayed lines
+- **THEN** the notice displays at most two title lines while the open button remains visible
+
+### Requirement: Opening a waiting notice dismisses it
+
+Activating the open button on a waiting notice SHALL call the task's `focus()` and hide the notice. The notice SHALL remain dismissed for that pending action across subscription and active-view resynchronization, including with `notify: "always"`. A new pending action or a new waiting episode SHALL be eligible to show a notice again according to `notify`.
+
+#### Scenario: Open button focuses and hides
+- **WHEN** the user activates the open button on a waiting notice
+- **THEN** Agent Bridge calls `focus()` and hides the notice
+
+#### Scenario: Resynchronization does not recreate an opened notice
+- **WHEN** synchronization runs after the open button was activated while the task is still waiting for the same pending action
+- **THEN** Agent Bridge does not show the waiting notice again
+
+#### Scenario: Always mode does not recreate an opened notice
+- **WHEN** a task using `notify: "always"` has its waiting notice opened and active-view or subscription synchronization runs for the same pending action
+- **THEN** the opened notice is not recreated
+
+#### Scenario: New pending action shows a notice again
+- **WHEN** an opened waiting task receives a different pending action
+- **THEN** Agent Bridge evaluates `notify` and shows a new waiting notice when eligible
+
+#### Scenario: New waiting episode shows a notice again
+- **WHEN** a task that dismissed a waiting notice stops waiting and later waits again
+- **THEN** Agent Bridge evaluates `notify` and shows a new waiting notice when eligible

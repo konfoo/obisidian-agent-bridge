@@ -27,6 +27,11 @@ import { formatButtonBlockError } from "./ui/button-block-text";
 import { ChatController } from "./chat/controller";
 import { AgentTask, autoApprovalFailureReason, TASK_LOCKED_CONFIG, type TaskRequest, type TaskSnapshot } from "./tasks/task";
 import { TerminalNoticeGate } from "./tasks/terminal-notice";
+import {
+  WaitingNoticeManager,
+  type WaitingNoticeHost,
+  type WaitingNoticeModel,
+} from "./tasks/waiting-notice";
 import { runSelfTest } from "./dev/self-test";
 import { DiagnosticLog } from "./log/diagnostic-log";
 import {
@@ -97,8 +102,7 @@ export default class AgentBridgePlugin extends Plugin {
   private readonly blockTasks = new Map<string, AgentTask>();
   private readonly taskLeaves = new Map<string, WorkspaceLeaf>();
   private readonly pendingTaskLeaves = new WeakMap<WorkspaceLeaf, string>();
-  private readonly taskNotices = new Map<string, Notice>();
-  private readonly taskNoticeSignatures = new Map<string, string>();
+  private readonly waitingNotices: WaitingNoticeManager;
   private readonly terminalNotices = new TerminalNoticeGate();
 
   private readonly controllers = new Set<ChatController>();
@@ -109,6 +113,7 @@ export default class AgentBridgePlugin extends Plugin {
 
   constructor(app: App, manifest: PluginManifest) {
     super(app, manifest);
+    this.waitingNotices = new WaitingNoticeManager(this.createWaitingNoticeHost());
     this.diagnostic = new DiagnosticLog(join(this.pluginDirectory(), "diagnostic.log"));
     this.api = new AgentBridgeApiHost(this);
   }
@@ -184,9 +189,7 @@ export default class AgentBridgePlugin extends Plugin {
   }
 
   override onunload(): void {
-    for (const notice of this.taskNotices.values()) notice.hide();
-    this.taskNotices.clear();
-    this.taskNoticeSignatures.clear();
+    this.waitingNotices.dispose();
     this.terminalNotices.clear();
     for (const controller of this.controllers) controller.dispose();
     this.controllers.clear();
@@ -572,63 +575,15 @@ export default class AgentBridgePlugin extends Plugin {
   }
 
   private syncTaskNotice(task: AgentTask, state: TaskSnapshot): void {
-    const existing = this.taskNotices.get(task.id);
-    const notify = task.request.notify ?? "when-hidden";
-    if (
-      state.status === "waiting"
-      && notify !== "none"
-      && (notify === "always" || !task.isActive())
-    ) {
-      const signature = [
-        state.pending?.kind ?? "",
-        state.pending?.title ?? "",
-        state.pending?.message ?? "",
-      ].join("\u0000");
-      if (
-        existing
-        && existing.containerEl.isConnected
-        && this.taskNoticeSignatures.get(task.id) === signature
-      ) {
-        return;
-      }
-      existing?.hide();
-      this.taskNotices.delete(task.id);
-
-      const content = document.createElement("div");
-      content.addClass("agent-bridge-task-notice");
-      content.createDiv({
-        cls: "agent-bridge-task-notice-title",
-        text: `${task.request.title ?? strings.buttonBlock.taskFallback}: ${strings.buttonBlock.actionRequired}`,
-      });
-      if (state.pending?.title) {
-        content.createDiv({ cls: "agent-bridge-task-notice-message", text: state.pending.title });
-      }
-      if (state.pending?.message) {
-        content.createDiv({ cls: "agent-bridge-task-notice-message", text: state.pending.message });
-      }
-      let notice: Notice;
-      const open = content.createEl("button", {
-        cls: "agent-bridge-task-notice-button",
-        text: strings.buttonBlock.openTask,
-      });
-      open.addEventListener("click", () => {
-        notice.hide();
-        this.taskNotices.delete(task.id);
-        this.taskNoticeSignatures.delete(task.id);
-        if (task.state.status === "waiting") void task.focus();
-      });
-
-      const fragment = document.createDocumentFragment();
-      fragment.append(content);
-      notice = new Notice(fragment, 0);
-      this.taskNotices.set(task.id, notice);
-      this.taskNoticeSignatures.set(task.id, signature);
-      return;
-    }
-
-    existing?.hide();
-    this.taskNotices.delete(task.id);
-    this.taskNoticeSignatures.delete(task.id);
+    this.waitingNotices.sync({
+      id: task.id,
+      title: task.request.title,
+      notify: task.request.notify,
+      status: state.status,
+      pending: state.pending,
+      isActive: task.isActive(),
+      focus: () => task.focus(),
+    });
 
     const terminal = this.terminalNotices.take({
       taskId: task.id,
@@ -639,6 +594,42 @@ export default class AgentBridgePlugin extends Plugin {
       isActive: task.isActive(),
     });
     if (terminal) new Notice(terminal.text, 8_000);
+  }
+
+  private createWaitingNoticeHost(): WaitingNoticeHost {
+    return {
+      create: (model, onOpen) => {
+        const content = this.createWaitingNoticeContent(model, onOpen);
+        const fragment = document.createDocumentFragment();
+        fragment.append(content);
+        const notice = new Notice(fragment, 0);
+        notice.containerEl.addClass("agent-bridge-waiting-notice");
+        return {
+          setContent: (next) => {
+            const nextFragment = document.createDocumentFragment();
+            nextFragment.append(this.createWaitingNoticeContent(next, onOpen));
+            notice.setMessage(nextFragment);
+          },
+          hide: () => notice.hide(),
+        };
+      },
+    };
+  }
+
+  private createWaitingNoticeContent(model: WaitingNoticeModel, onOpen: () => void): HTMLElement {
+    const content = document.createElement("div");
+    content.addClass("agent-bridge-task-notice");
+    content.createDiv({ cls: "agent-bridge-task-notice-title", text: model.title });
+    const body = content.createDiv({ cls: "agent-bridge-task-notice-body" });
+    for (const message of model.messages) {
+      body.createDiv({ cls: "agent-bridge-task-notice-message", text: message });
+    }
+    const open = content.createEl("button", {
+      cls: "agent-bridge-task-notice-button",
+      text: model.openLabel,
+    });
+    open.addEventListener("click", onOpen);
+    return content;
   }
 
   /** Absolute path of this plugin's data folder. `manifest.dir` is relative to the vault. */

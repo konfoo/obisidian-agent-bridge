@@ -149,7 +149,7 @@ config:
 
 Pressing the button opens a new Agent Bridge tab in the right sidebar and starts the task. Permission requests and questions are answered in that tab.
 
-When a task needs input, a notice shows the task name and an **Open task** button. If several tasks need input, each notice opens its own tab.
+When a task needs input, a notice shows the task name and an **Open task** button. The notice updates in place when the request changes, and clicking **Open task** opens the task and dismisses the notice for that request. A later request can show a notice again according to the notification setting. Notice text is shortened for display to 60 characters for the task name, 80 for the pending title, and 120 for the pending message (including `…`), while task state keeps the full values; long unbroken text wraps within the notice. Notices stay fixed at 320×116 pixels with a four-line title-and-content area (the title is limited to two lines; a one-line title shows three content lines, a two-line title shows two), and the title and **Open task** button remain visible while pending text that does not fit is clipped. If several tasks need input, each notice opens its own tab.
 
 | Option | Required | Description |
 | --- | --- | --- |
@@ -205,7 +205,7 @@ const task = await host?.api?.runTask({
 - When `status: "error"`, `failureReason` distinguishes the cause: `needs-input` (a question during auto approval), `permission-unavailable` (no `allow_once`), `agent-error`, `connection-lost`, or `unknown`. `completed` and `cancelled` do not include it
 - Read the result with `task.result` and cancel with `task.cancel()`
 - `owner` identifies tasks per caller plugin; `listTasks(owner)` and `cancelTasksByOwner(owner)` manage them
-- `notify` controls needs-input notices (`always` / `when-hidden` / `none`, default `when-hidden`)
+- `notify` controls needs-input notices (`always` / `when-hidden` / `none`, default `when-hidden`). Notices update in place and are dismissed for the current request after opening
 - `terminalNotify` controls completion and failure notices (`always` / `when-hidden` / `none`, default `none`). Notices are shown only for `completed` / `error`, not `cancelled`, and are separate from needs-input notices
 - `approval: "auto"` selects only `allow_once` permissions. It is API-only and cannot be used in note buttons
 - Automatic approval never selects `allow_always` or changes the mode. A task stops with `error` when `allow_once` is unavailable or the agent asks a question
