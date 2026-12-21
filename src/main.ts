@@ -95,7 +95,7 @@ export default class AgentBridgePlugin extends Plugin {
   override settings: AgentBridgeSettings = DEFAULT_SETTINGS;
   /** Only written when the user enables the diagnostic log. */
   readonly diagnostic: DiagnosticLog;
-  /** Versioned API for other plugins and scripts. */
+  /** Versioned API for other Obsidian plugins. */
   readonly api: AgentBridgeApi;
   /** Tasks started from agent-bridge button blocks. */
   readonly tasks = new Map<string, AgentTask>();
@@ -122,12 +122,6 @@ export default class AgentBridgePlugin extends Plugin {
     setLanguage(resolveLanguage(getLanguage()));
     await this.loadSettings();
     if (this.settings.diagnosticLog) await this.openDiagnostics();
-
-    const globalApi = window as unknown as { agentBridgeApi?: AgentBridgeApi };
-    globalApi.agentBridgeApi = this.api;
-    this.register(() => {
-      if (globalApi.agentBridgeApi === this.api) delete globalApi.agentBridgeApi;
-    });
 
     this.registerView(VIEW_TYPE_AGENT_BRIDGE, (leaf: WorkspaceLeaf) => new AgentBridgeChatView(leaf, this));
     this.registerMarkdownCodeBlockProcessor("agent-bridge", (source, el, ctx) => this.renderButtonBlock(source, el, ctx));
@@ -333,8 +327,8 @@ export default class AgentBridgePlugin extends Plugin {
   private watchOwner(owner: string | undefined): void {
     if (!owner) return;
     const plugins = this.pluginRegistry();
-    // Only watch owners that are plugins. Console and script callers may use
-    // arbitrary IDs, which must not be treated as unloaded plugins.
+    // Only watch owners that are plugins. Internal tasks without an owner are
+    // not treated as unloaded plugins.
     if (!plugins || !(owner in plugins)) return;
     if (!this.ownerWatcherRegistered) {
       this.ownerWatcherRegistered = true;

@@ -16,14 +16,24 @@ describe("public API request validation", () => {
     expect(validateTaskRequest({ prompt: "  " })).toBe("Specify what to run in prompt.");
   });
 
-  it("accepts presentation, notify, owner and approval", () => {
+  it("accepts presentation, notify and approval", () => {
     expect(validateTaskRequest({
       prompt: "x",
-      owner: "google-calendar",
       presentation: "on-demand",
       notify: "none",
       approval: "auto",
     })).toBeUndefined();
+  });
+
+  it("rejects an explicit owner", () => {
+    expect(validateTaskRequest({
+      prompt: "x",
+      owner: "google-calendar",
+    } as never)).toBe("owner is not supported.");
+    expect(validateTaskRequest({
+      prompt: "x",
+      owner: undefined,
+    } as never)).toBe("owner is not supported.");
   });
 
   it("rejects invalid presentation, notify, terminalNotify and approval values", () => {

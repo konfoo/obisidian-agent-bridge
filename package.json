@@ -6,7 +6,8 @@
   "type": "module",
   "license": "Apache-2.0",
   "scripts": {
-    "build": "node esbuild.config.mjs production",
+    "build": "node esbuild.config.mjs production && node scripts/build-api-types.mjs",
+    "build:api-types": "node scripts/build-api-types.mjs",
     "dev": "node esbuild.config.mjs dev",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

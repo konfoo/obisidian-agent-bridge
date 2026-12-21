@@ -8,11 +8,11 @@ Defines the public API that other plugins use to start and manage agent tasks, i
 
 ### Requirement: The API exposes a version and capabilities
 
-The plugin SHALL expose a versioned API with capability flags for tasks, progress, permissions, workspace override, task config, multiple tasks, on-demand tasks, auto approval, failure reasons, and terminal notifications.
+The Agent Bridge plugin SHALL expose a versioned API on its plugin instance with capability flags for tasks, progress, permissions, workspace override, task config, multiple tasks, on-demand tasks, auto approval, failure reasons, terminal notifications, and plugin-scoped tasks.
 
 #### Scenario: A caller checks the API
-- **WHEN** a caller reads the API version and capabilities
-- **THEN** it sees version `1` and the supported capability flags, including `failureReasons: true` and `terminalNotifications: true`
+- **WHEN** another plugin reads the Agent Bridge plugin API
+- **THEN** it sees version `1` and the supported capability flags, including `pluginScopedTasks: true`, `failureReasons: true`, and `terminalNotifications: true`
 
 ### Requirement: Task requests are validated before starting
 
@@ -28,7 +28,7 @@ The plugin SHALL expose a versioned API with capability flags for tasks, progres
 
 ### Requirement: Task requests have stable fields and defaults
 
-A task request SHALL support `title`, `owner`, `presentation`, `notify`, `terminalNotify`, `approval`, `workspace`, `config`, and `metadata`. `presentation` SHALL default to `tab`, `notify` to `when-hidden`, `terminalNotify` to `none`, and `approval` to `manual`.
+A task request SHALL support `title`, `presentation`, `notify`, `terminalNotify`, `approval`, `workspace`, `config`, and `metadata`. A task request SHALL NOT support `owner`. `presentation` SHALL default to `tab`, `notify` to `when-hidden`, `terminalNotify` to `none`, and `approval` to `manual`.
 
 #### Scenario: The caller omits optional fields
 - **WHEN** a caller starts a task with only a prompt
@@ -78,21 +78,53 @@ The result SHALL include the task id, terminal status, session id, stop reason, 
 - **WHEN** the task ends with an error
 - **THEN** the result contains the error and preserves metadata
 
-### Requirement: Tasks can be listed and cancelled
+### Requirement: The API is scoped to the calling plugin
 
-The API SHALL return a handle by task id, list tasks optionally filtered by owner, cancel a task by id, and cancel all non-terminal tasks for an owner. Unknown task ids and empty or whitespace-only owners SHALL be rejected.
+The public API SHALL expose only `version`, `capabilities`, and `forPlugin(plugin)`. `forPlugin()` SHALL use `plugin.manifest.id` as the scope owner and SHALL reject a missing or empty manifest id with `invalid-request`. The API SHALL NOT expose root task operations, owner-taking task operations, or a script-global task API.
 
-#### Scenario: A caller lists its tasks
-- **WHEN** the caller passes its owner id
-- **THEN** only tasks with that exact owner are returned
+#### Scenario: A plugin obtains its scope
+- **WHEN** another plugin calls `forPlugin(this)`
+- **THEN** it receives an API scope whose operations use its `manifest.id` as the owner
 
-#### Scenario: A caller cancels an unknown task
-- **WHEN** the task id does not exist
+#### Scenario: A plugin identity is invalid
+- **WHEN** `forPlugin()` receives an object with a missing or empty manifest id
 - **THEN** the call rejects with `invalid-request`
 
-#### Scenario: A caller passes an empty owner
-- **WHEN** `cancelTasksByOwner()` receives an empty or whitespace-only owner
+#### Scenario: Legacy entry points are absent
+- **WHEN** another plugin inspects the Agent Bridge plugin API or the window global
+- **THEN** the root API has no task operations or owner-taking methods, and `window.agentBridgeApi` is not exposed
+
+### Requirement: Plugin scopes isolate task operations
+
+An API scope SHALL set each new task's owner to its manifest id and SHALL reject an explicit `owner` field in a task request. Its `getTask()`, `listTasks()`, `cancelTask()`, and `cancelAll()` operations SHALL affect only tasks with that owner, treating a task outside the scope as unknown. `cancelTask()` SHALL reject an unknown or out-of-scope task id with `not-found`.
+
+#### Scenario: A scoped task inherits the plugin owner
+- **WHEN** a plugin starts a task through its API scope
+- **THEN** the task owner is that plugin's `manifest.id`
+
+#### Scenario: A scoped request supplies an owner
+- **WHEN** `runTask()` is called through an API scope with an explicit `owner` field
 - **THEN** the call rejects with `invalid-request`
+
+#### Scenario: A plugin lists its tasks
+- **WHEN** a plugin calls `listTasks()` through its API scope
+- **THEN** only tasks owned by its `manifest.id` are returned
+
+#### Scenario: A plugin looks up another plugin's task
+- **WHEN** a plugin calls `getTask()` with a task id owned by another plugin
+- **THEN** it receives `undefined`
+
+#### Scenario: A plugin cancels another plugin's task
+- **WHEN** a plugin calls `cancelTask()` with a task id owned by another plugin
+- **THEN** the call rejects with `not-found` and the task is not cancelled
+
+#### Scenario: A plugin cancels an unknown task
+- **WHEN** a plugin calls `cancelTask()` with a task id that does not exist
+- **THEN** the call rejects with `not-found`
+
+#### Scenario: A plugin cancels all of its tasks
+- **WHEN** a plugin calls `cancelAll()` through its API scope
+- **THEN** every non-terminal task owned by its `manifest.id` is cancelled and tasks owned by other plugins are unchanged
 
 ### Requirement: Owner cleanup stops orphaned tasks
 
@@ -333,3 +365,43 @@ Activating the open button on a waiting notice SHALL call the task's `focus()` a
 #### Scenario: New waiting episode shows a notice again
 - **WHEN** a task that dismissed a waiting notice stops waiting and later waits again
 - **THEN** Agent Bridge evaluates `notify` and shows a new waiting notice when eligible
+
+### Requirement: API type definitions are published with releases
+
+Agent Bridge SHALL generate a self-contained, type-only `agent-bridge-api.d.ts` from its public API types and publish it as a GitHub Release asset. The file SHALL declare the public API surface without imports from repository internals or external packages and SHALL NOT declare runtime values or classes.
+
+#### Scenario: A release publishes the declarations
+- **WHEN** Agent Bridge verifies and publishes a release tag
+- **THEN** the release assets include a non-empty `agent-bridge-api.d.ts`
+
+#### Scenario: A developer compiles against the published declarations
+- **WHEN** another plugin typechecks using only the published `agent-bridge-api.d.ts`
+- **THEN** it can use the root API, plugin-scoped API, task request, handle, state, result, capability, and error types without Agent Bridge source files
+
+#### Scenario: The declarations are type-only and self-contained
+- **WHEN** the generated declaration file is inspected
+- **THEN** it contains no imports from Agent Bridge internals or external packages and declares no runtime values or classes
+
+#### Scenario: Runtime declarations are rejected by generation
+- **WHEN** the public API type source contains a runtime value or class declaration
+- **THEN** type-definition generation fails instead of publishing a mixed declaration file
+
+#### Scenario: The declarations match the public API
+- **WHEN** type definitions are generated from the current public API source
+- **THEN** the result declares the current public API types, including the root API, plugin-scoped API, capabilities, handles, request/state/result types, and error type
+
+### Requirement: API errors are checked structurally
+
+The public `AgentBridgeApiError` type SHALL be an interface with `name: "AgentBridgeApiError"` and `code: AgentBridgeApiErrorCode`, and API failures SHALL expose a matching runtime `name` and `code`. Consumers SHALL be able to detect API errors from an `unknown` value without importing a runtime class or using `instanceof`.
+
+#### Scenario: An API failure carries the structural error fields
+- **WHEN** an API operation throws or rejects with an API error
+- **THEN** the value is an `Error` whose `name` is `"AgentBridgeApiError"` and whose `code` is the expected API error code
+
+#### Scenario: A consumer narrows an API error without a runtime import
+- **WHEN** a consumer checks an `unknown` error's `name` and `code` with the documented type guard
+- **THEN** TypeScript narrows the value to `AgentBridgeApiError` and exposes its `code`
+
+#### Scenario: The published error type requires no runtime class
+- **WHEN** the generated `agent-bridge-api.d.ts` is inspected
+- **THEN** it declares `AgentBridgeApiError` as an interface and declares no `AgentBridgeApiError` class or value

@@ -1,16 +1,18 @@
 import type AgentBridgePlugin from "../main";
 import type { AgentTask, TaskSnapshot, TaskResult } from "../tasks/task";
-import {
-  AGENT_BRIDGE_API_VERSION,
-  AgentBridgeApiError,
-  type AgentBridgeApi,
-  type AgentBridgeApiCapabilities,
-  type AgentBridgeTaskHandle,
-  type AgentBridgeTaskRequest,
-  type AgentBridgeTaskResult,
-  type AgentBridgeTaskState,
+import { AgentBridgeApiError } from "./error";
+import type {
+  AgentBridgeApi,
+  AgentBridgeApiCapabilities,
+  AgentBridgePluginIdentity,
+  AgentBridgeScopedApi,
+  AgentBridgeTaskHandle,
+  AgentBridgeTaskRequest,
+  AgentBridgeTaskResult,
+  AgentBridgeTaskState,
 } from "./types";
 import { validateTaskRequest } from "./validate";
+import { AGENT_BRIDGE_API_VERSION } from "./version";
 
 const CAPABILITIES: AgentBridgeApiCapabilities = {
   tasks: true,
@@ -23,9 +25,10 @@ const CAPABILITIES: AgentBridgeApiCapabilities = {
   autoApproval: true,
   failureReasons: true,
   terminalNotifications: true,
+  pluginScopedTasks: true,
 };
 
-/** The versioned public API exposed by the Agent Bridge plugin instance. */
+/** Versioned root API exposed on the Agent Bridge plugin instance. */
 export class AgentBridgeApiHost implements AgentBridgeApi {
   readonly version = AGENT_BRIDGE_API_VERSION;
   readonly capabilities = CAPABILITIES;
@@ -33,14 +36,35 @@ export class AgentBridgeApiHost implements AgentBridgeApi {
 
   constructor(private readonly plugin: AgentBridgePlugin) {}
 
+  /** Returns task operations isolated to the plugin's manifest id. */
+  forPlugin(plugin: AgentBridgePluginIdentity): AgentBridgeScopedApi {
+    const id = (plugin as { manifest?: { id?: unknown } } | null | undefined)?.manifest?.id;
+    if (typeof id !== "string" || id.trim().length === 0) {
+      throw new AgentBridgeApiError("invalid-request", "plugin.manifest.id must be a non-empty string.");
+    }
+    return new PluginScopedApi(this.plugin, id, this.handles);
+  }
+}
+
+/** Task operations scoped to one plugin's manifest-id owner. */
+class PluginScopedApi implements AgentBridgeScopedApi {
+  readonly version = AGENT_BRIDGE_API_VERSION;
+  readonly capabilities = CAPABILITIES;
+
+  constructor(
+    private readonly plugin: AgentBridgePlugin,
+    private readonly owner: string,
+    private readonly handles: Map<string, AgentBridgeTaskHandle>,
+  ) {}
+
   async runTask(request: AgentBridgeTaskRequest): Promise<AgentBridgeTaskHandle> {
     const error = validateTaskRequest(request);
     if (error) throw new AgentBridgeApiError("invalid-request", error);
     try {
       const task = this.plugin.runTask({
         prompt: request.prompt.trim(),
+        owner: this.owner,
         ...(request.title !== undefined ? { title: request.title } : {}),
-        ...(request.owner !== undefined ? { owner: request.owner.trim() } : {}),
         ...(request.presentation !== undefined ? { presentation: request.presentation } : {}),
         ...(request.notify !== undefined ? { notify: request.notify } : {}),
         ...(request.terminalNotify !== undefined ? { terminalNotify: request.terminalNotify } : {}),
@@ -55,27 +79,29 @@ export class AgentBridgeApiHost implements AgentBridgeApi {
   }
 
   getTask(taskId: string): AgentBridgeTaskHandle | undefined {
-    const task = this.plugin.tasks.get(taskId);
+    const task = this.ownedTask(taskId);
     return task ? this.handleFor(task) : undefined;
   }
 
-  listTasks(owner?: string): AgentBridgeTaskHandle[] {
+  listTasks(): AgentBridgeTaskHandle[] {
     return [...this.plugin.tasks.values()]
-      .filter((task) => owner === undefined || task.request.owner === owner)
+      .filter((task) => task.request.owner === this.owner)
       .map((task) => this.handleFor(task));
   }
 
   async cancelTask(taskId: string): Promise<void> {
-    const task = this.plugin.tasks.get(taskId);
-    if (!task) throw new AgentBridgeApiError("invalid-request", `Task ${taskId} does not exist.`);
+    const task = this.ownedTask(taskId);
+    if (!task) throw new AgentBridgeApiError("not-found", `Task ${taskId} does not exist.`);
     await task.cancel();
   }
 
-  async cancelTasksByOwner(owner: string): Promise<void> {
-    if (typeof owner !== "string" || owner.trim().length === 0) {
-      throw new AgentBridgeApiError("invalid-request", "owner must be a non-empty string.");
-    }
-    await this.plugin.cancelTasksByOwner(owner);
+  async cancelAll(): Promise<void> {
+    await this.plugin.cancelTasksByOwner(this.owner);
+  }
+
+  private ownedTask(taskId: string): AgentTask | undefined {
+    const task = this.plugin.tasks.get(taskId);
+    return task?.request.owner === this.owner ? task : undefined;
   }
 
   private handleFor(task: AgentTask, metadata?: Record<string, unknown>): AgentBridgeTaskHandle {

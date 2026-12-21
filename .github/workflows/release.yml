@@ -48,6 +48,7 @@ jobs:
             LICENSE
             NOTICE
             THIRD_PARTY_NOTICES.md
+            agent-bridge-api.d.ts
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber

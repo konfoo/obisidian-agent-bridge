@@ -6,6 +6,7 @@ describe("public API task mapping", () => {
   it("maps approval state and auto-approved result entries", async () => {
     const state: TaskSnapshot = {
       id: "t1",
+      owner: "plugin-a",
       presentation: "on-demand",
       approval: "auto",
       status: "running",
@@ -19,7 +20,7 @@ describe("public API task mapping", () => {
     };
     const task = {
       state,
-      request: { prompt: "x", approval: "auto" as const },
+      request: { prompt: "x", owner: "plugin-a", approval: "auto" as const },
       result: Promise.resolve(result),
       subscribe: (listener: (snapshot: TaskSnapshot) => void) => {
         listener(state);
@@ -34,7 +35,13 @@ describe("public API task mapping", () => {
       cancelTasksByOwner: async () => undefined,
     };
     const host = new AgentBridgeApiHost(plugin as never);
-    const handle = host.getTask("t1");
+    const scope = host.forPlugin({ manifest: { id: "plugin-a" } });
+    const handle = scope.getTask("t1");
+    expect(host.version).toBe(1);
+    expect(scope.version).toBe(1);
+    expect(host.capabilities.pluginScopedTasks).toBe(true);
+    expect(scope.getTask("t1")).toBe(handle);
+    expect(scope.listTasks()[0]).toBe(handle);
     expect(handle?.getState()).toMatchObject({
       approval: "auto",
       autoApprovedCount: 2,
@@ -48,6 +55,7 @@ describe("public API task mapping", () => {
   it("maps failure reasons and advertises the capability", async () => {
     const state: TaskSnapshot = {
       id: "t2",
+      owner: "plugin-a",
       presentation: "on-demand",
       approval: "auto",
       status: "error",
@@ -63,7 +71,7 @@ describe("public API task mapping", () => {
     };
     const task = {
       state,
-      request: { prompt: "x", approval: "auto" as const },
+      request: { prompt: "x", owner: "plugin-a", approval: "auto" as const },
       result: Promise.resolve(result),
       subscribe: (listener: (snapshot: TaskSnapshot) => void) => {
         listener(state);
@@ -78,7 +86,8 @@ describe("public API task mapping", () => {
       cancelTasksByOwner: async () => undefined,
     };
     const host = new AgentBridgeApiHost(plugin as never);
-    const handle = host.getTask("t2");
+    const scope = host.forPlugin({ manifest: { id: "plugin-a" } });
+    const handle = scope.getTask("t2");
     expect(handle?.getState().failureReason).toBe("needs-input");
     expect((await handle?.result)?.failureReason).toBe("needs-input");
     expect(host.capabilities.failureReasons).toBe(true);

@@ -153,6 +153,16 @@ describe("waiting notice dismissal", () => {
     expect(notices[0]!.hideCalls).toBe(1);
   });
 
+  it("defaults to when-hidden", () => {
+    const { manager, notices } = createHarness();
+    const value = input({ notify: undefined, isActive: true });
+    manager.sync(value);
+    expect(notices).toHaveLength(0);
+
+    manager.sync({ ...value, isActive: false });
+    expect(notices).toHaveLength(1);
+  });
+
   it("does not recreate an opened notice on resynchronization", () => {
     const { manager, notices } = createHarness();
     const focus = vi.fn();

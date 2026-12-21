@@ -1,8 +1,8 @@
 # Agent Bridge Plugin API
 
-Agent Bridge exposes a small, versioned API so other Obsidian plugins and
-scripts can start agent tasks, observe their progress, and open the same
-conversation when the user needs to act.
+Agent Bridge exposes a small, versioned API so other Obsidian plugins can start
+agent tasks, observe their progress, and open the same conversation when the
+user needs to act.
 
 Tasks can run in a chat tab (`presentation: "tab"`) or without a tab
 (`presentation: "on-demand"`). With on-demand tasks, the calling plugin owns the
@@ -15,15 +15,17 @@ api.version === 1
 ```
 
 `version` is an integer and changes only when the public API breaks. Plugins
-should check it before calling the API.
+should check it before calling the API. Check `capabilities.pluginScopedTasks`
+to confirm that the plugin-scoped API is available.
 
 ## Access
 
-Other plugins can read the plugin instance from Obsidian's plugin registry:
+Other plugins can download `agent-bridge-api.d.ts` from the GitHub Release
+matching the Agent Bridge version they target, then read the plugin instance
+from Obsidian's plugin registry:
 
 ```ts
-// Copy the public types from src/api/types.ts, or publish them as a shared
-// type package later.
+// Keep agent-bridge-api.d.ts from the matching release next to your source.
 type AgentBridgeHost = {
   api?: import("./agent-bridge-api").AgentBridgeApi;
 };
@@ -32,58 +34,97 @@ const host = (this.app as unknown as {
   plugins: { plugins: Record<string, AgentBridgeHost | undefined> };
 }).plugins.plugins["agent-bridge"];
 
-if (!host?.api || host.api.version !== 1) {
+if (
+  !host?.api
+  || host.api.version !== 1
+  || !host.api.capabilities.pluginScopedTasks
+) {
   new Notice("Agent Bridge API is not available");
   return;
 }
+
+const scope = host.api.forPlugin(this);
 ```
 
 `app.plugins` is not part of Obsidian's public typings, so the cast is required.
-The plugin also exposes the same object as `window.agentBridgeApi` for consoles,
-Templater/QuickAdd scripts, and debugging. The global is removed on unload.
+`forPlugin(this)` derives the task owner from `this.manifest.id` and returns an
+API scope whose task operations affect only that plugin's tasks. Pass the actual
+plugin instance (`this`), not a hard-coded owner string.
 
-The global is per Obsidian window. Prefer `plugin.api` when both sides are
-plugins; use `window.agentBridgeApi` only when direct plugin access is awkward.
+There is no `window.agentBridgeApi` global and no task API for Templater,
+console, or other script callers. The plugin-scoped API prevents accidental
+manifest-id collisions and cross-plugin use of the documented API. It is not an
+adversarial security boundary because plugins share the same renderer and can
+pass a forged object with another manifest id.
 
 ## Types
 
-The canonical TypeScript definitions live in
+Download `agent-bridge-api.d.ts` from the GitHub Release matching the Agent
+Bridge version you target and keep it with your plugin source. The file is a
+self-contained, type-only declaration: it has no imports and exposes no runtime
+values or classes. Use `import type` to consume it.
+
+The canonical source used to generate the release asset is
 [`src/api/types.ts`](../src/api/types.ts).
 
 ```ts
+export interface AgentBridgeApiCapabilities {
+  tasks: true;
+  progress: true;
+  permissionsInChat: true;
+  workspaceOverride: true;
+  taskConfig: true;
+  multipleTasks: true;
+  onDemandTasks: true;
+  autoApproval: true;
+  failureReasons: true;
+  terminalNotifications: true;
+  pluginScopedTasks: true;
+}
+
+export interface AgentBridgePluginIdentity {
+  readonly manifest: {
+    readonly id: string;
+  };
+}
+
 export interface AgentBridgeApi {
   readonly version: 1;
-  readonly capabilities: {
-    tasks: true;
-    progress: true;
-    permissionsInChat: true;
-    workspaceOverride: true;
-    taskConfig: true;
-    multipleTasks: true;
-    onDemandTasks: true;
-    autoApproval: true;
-    failureReasons: true;
-    terminalNotifications: true;
-  };
+  readonly capabilities: AgentBridgeApiCapabilities;
+  forPlugin(plugin: AgentBridgePluginIdentity): AgentBridgeScopedApi;
+}
 
+export interface AgentBridgeScopedApi {
+  readonly version: 1;
+  readonly capabilities: AgentBridgeApiCapabilities;
   runTask(request: AgentBridgeTaskRequest): Promise<AgentBridgeTaskHandle>;
   getTask(taskId: string): AgentBridgeTaskHandle | undefined;
-  listTasks(owner?: string): AgentBridgeTaskHandle[];
+  listTasks(): AgentBridgeTaskHandle[];
   cancelTask(taskId: string): Promise<void>;
-  cancelTasksByOwner(owner: string): Promise<void>;
+  cancelAll(): Promise<void>;
+}
+
+export interface AgentBridgeApiError extends Error {
+  readonly name: "AgentBridgeApiError";
+  readonly code: AgentBridgeApiErrorCode;
 }
 ```
+
+The root `AgentBridgeApi` exposes only `version`, `capabilities`, and
+`forPlugin()`. Task operations live on the returned `AgentBridgeScopedApi`.
+`forPlugin()` throws `AgentBridgeApiError` with code `invalid-request` when the
+plugin's manifest id is missing or empty.
 
 ## Starting a task
 
 ```ts
-const task = await api.runTask({
+const scope = api.forPlugin(this);
+const task = await scope.runTask({
   prompt: `
     Google Calendar の今日の予定と会議 URL をまとめて、
     Calendar/2026-12-07.md を作成してください。
   `,
   title: "今日の予定ノート",
-  owner: "google-calendar",
   presentation: "on-demand",
   notify: "none",
   approval: "auto",
@@ -99,6 +140,10 @@ const task = await api.runTask({
 });
 ```
 
+Tasks started through a scope are owned by that plugin's `manifest.id`. The
+public request has no `owner` field; passing an explicit `owner` is rejected
+with `invalid-request`.
+
 `runTask()` returns after the task has been requested. For `tab` tasks, this
 means the task tab has been requested; for `on-demand` tasks, the agent starts
 headless. Rendering and agent startup continue asynchronously. Use the returned
@@ -110,7 +155,6 @@ handle to observe progress.
 | --- | --- | --- |
 | `prompt` | Yes | Instruction sent to the agent as text. Must be non-empty. |
 | `title` | No | Task and tab title. Used in notices and tab labels. |
-| `owner` | No | Calling plugin ID, used for owner-scoped listing and cleanup. |
 | `presentation` | No | `tab` (default) or `on-demand`. |
 | `notify` | No | Waiting notices: `always`, `when-hidden` (default), or `none`. |
 | `terminalNotify` | No | Completion/failure notices: `always`, `when-hidden`, or `none` (default). |
@@ -144,7 +188,7 @@ API task prompt.
   TaskNote frontmatter or a checklist.
 
 ```ts
-await api.runTask({
+await scope.runTask({
   prompt: "$daily-note\nCreate today's note from the calendar summary below.\n\n...",
   presentation: "on-demand",
 });
@@ -379,38 +423,46 @@ chat; the user can then add instructions to the active turn or queue them for
 the next turn. Steering is a chat action because the user needs to see the turn
 state and delivery status.
 
-## Owner-based management
+## Plugin-scoped management
 
-Use `owner` to namespace tasks by calling plugin.
+Tasks started through a scope are owned by the calling plugin's `manifest.id`.
 
 ```ts
-const task = await api.runTask({
+const scope = api.forPlugin(this);
+const task = await scope.runTask({
   prompt: "...",
-  owner: "google-calendar",
   presentation: "on-demand",
   notify: "none",
 });
 ```
 
-- `listTasks(owner)` returns only that owner's tasks.
-- `listTasks()` returns all tasks.
-- `cancelTasksByOwner(owner)` cancels every task with that owner.
+- `scope.listTasks()` returns only tasks owned by this plugin.
+- `scope.getTask(taskId)` returns `undefined` for another plugin's task or an
+  unknown id.
+- `scope.cancelTask(taskId)` stops an owned task. It rejects with `not-found`
+  for an unknown id or a task owned by another plugin, without revealing whether
+  that task exists.
+- `scope.cancelAll()` cancels every non-terminal task owned by this plugin.
 
 Recommended cleanup in the calling plugin:
 
 ```ts
+// Cache the scope during startup.
+const scope = host?.api?.forPlugin(this);
+
 override async onunload() {
-  await host?.api?.cancelTasksByOwner("google-calendar");
+  await scope?.cancelAll();
 }
 ```
 
-Agent Bridge also watches the owner plugin while it has tasks. If the owner
-plugin disappears from Obsidian's plugin registry (disabled, unloaded, or
-removed), its tasks are cancelled automatically. A task started with an
-unregistered owner ID is not watched.
+Agent Bridge also watches the owning plugin while it has tasks. If the plugin
+disappears from Obsidian's plugin registry (disabled, unloaded, or removed), its
+tasks are cancelled automatically. Use `cancelAll()` for immediate cleanup when
+your plugin unloads normally.
 
-Agent Bridge's own task UI and notices are not a task list. Callers that use
-`on-demand` are responsible for displaying their own tasks and state.
+The root API has no global task list or owner-taking task methods. Agent Bridge's
+own task UI and notices are not a public task list. Callers that use `on-demand`
+are responsible for displaying their own tasks and state.
 
 ## Notifications
 
@@ -466,7 +518,7 @@ notices.
 - An error notice also includes the failure reason label.
 
 ```ts
-await api.runTask({
+await scope.runTask({
   prompt: "...",
   title: "議事録の生成",
   presentation: "on-demand",
@@ -481,9 +533,10 @@ Each call to `runTask()` creates an independent session, controller, and config
 override. Multiple `tab` tasks each open their own tab in the right sidebar.
 
 ```ts
+const scope = api.forPlugin(this);
 const tasks = await Promise.all([
-  api.runTask({ prompt: "Task A", title: "A" }),
-  api.runTask({ prompt: "Task B", title: "B", presentation: "on-demand" }),
+  scope.runTask({ prompt: "Task A", title: "A" }),
+  scope.runTask({ prompt: "Task B", title: "B", presentation: "on-demand" }),
 ]);
 
 for (const task of tasks) {
@@ -493,15 +546,41 @@ for (const task of tasks) {
 
 ## Errors
 
-`runTask()` and `cancelTask()` reject with `AgentBridgeApiError`. API error messages are always English, regardless of the Obsidian UI language.
+`forPlugin()` throws `AgentBridgeApiError` for an invalid plugin identity.
+`runTask()` and `cancelTask()` reject with `AgentBridgeApiError`. API error
+messages are always English, regardless of the Obsidian UI language.
+
+The release asset is type-only, so there is no runtime error class to import.
+Detect API errors by their `name` and `code` with a type guard:
 
 ```ts
-import { AgentBridgeApiError } from "./api/types";
+import type {
+  AgentBridgeApiError,
+  AgentBridgeApiErrorCode,
+} from "./agent-bridge-api";
+
+const API_ERROR_CODES: readonly AgentBridgeApiErrorCode[] = [
+  "unavailable",
+  "invalid-request",
+  "not-found",
+  "failed",
+];
+
+function isAgentBridgeApiError(error: unknown): error is AgentBridgeApiError {
+  if (!(error instanceof Error) || error.name !== "AgentBridgeApiError") {
+    return false;
+  }
+  const code = (error as { code?: unknown }).code;
+  return (
+    typeof code === "string"
+    && (API_ERROR_CODES as readonly string[]).includes(code)
+  );
+}
 
 try {
-  await api.runTask({ prompt: "" });
+  await scope.runTask({ prompt: "" });
 } catch (error) {
-  if (error instanceof AgentBridgeApiError) {
+  if (isAgentBridgeApiError(error)) {
     console.error(error.code, error.message);
   }
 }
@@ -511,7 +590,8 @@ Codes:
 
 | Code | Meaning |
 | --- | --- |
-| `invalid-request` | Missing prompt, invalid presentation/notify/owner, invalid config, unknown task ID. |
+| `invalid-request` | Missing prompt, explicit `owner`, invalid plugin manifest id, invalid presentation/notify/config, or other malformed request fields. |
+| `not-found` | `cancelTask()` received an unknown task id or a task owned by another plugin. |
 | `failed` | The task view or controller could not be started. |
 | `unavailable` | Reserved for a host that is not loaded. |
 
@@ -537,8 +617,18 @@ Codes:
 - Closing a `tab` task's chat tab cancels the task.
 - Closing an `on-demand` task's chat tab only detaches the view.
 - The API exposes no raw `ChatController` or view internals.
+- Plugin-scoped task isolation prevents accidental ownership collisions between
+  cooperating plugins. It is not an adversarial security boundary; plugins run
+  in the same renderer and can forge a `manifest.id`. Pass `this` to
+  `forPlugin()`.
+- The public API has no script-global entry point. External task use is through
+  another Obsidian plugin's `api` property and its plugin-scoped API.
 
 ## Compatibility
 
 - `version: 1` is the current public contract.
+- The beta owner-taking task API has been replaced by `api.forPlugin(this)`.
+  Root task methods, `cancelTasksByOwner()`, and `window.agentBridgeApi` are
+  removed. Migrate to `scope.runTask()`, `scope.getTask()`, `scope.listTasks()`,
+  `scope.cancelTask()`, and `scope.cancelAll()`.
 - Additive fields may be added without changing the version.

@@ -9,8 +9,8 @@ export function validateTaskRequest(request: AgentBridgeTaskRequest): string | u
   if (request.title !== undefined && typeof request.title !== "string") {
     return "title must be a string.";
   }
-  if (request.owner !== undefined && (typeof request.owner !== "string" || request.owner.trim().length === 0)) {
-    return "owner must be a non-empty string.";
+  if ("owner" in request) {
+    return "owner is not supported.";
   }
   if (
     request.presentation !== undefined

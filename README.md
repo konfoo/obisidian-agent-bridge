@@ -61,9 +61,12 @@ English | [日本語](README.ja.md)
 
 ### As a plugin developer
 
-- Start tasks from another plugin with `runTask()`.
+- Get a plugin-scoped API with `api.forPlugin(this)` and start tasks with `scope.runTask()`.
+- Task operations are isolated by your plugin's manifest id.
 - Use `presentation: "tab"` or headless `"on-demand"`.
 - Subscribe to task state, read the result, focus the chat, and cancel.
+- Download `agent-bridge-api.d.ts` from the GitHub Release matching your Agent Bridge version and use `import type` for the task API types.
+- API errors are type-only interfaces; check `name === "AgentBridgeApiError"` and `code` without importing a runtime class.
 - API errors are always English.
 
 ```ts
@@ -71,10 +74,10 @@ const host = (this.app as unknown as {
   plugins: { plugins: Record<string, { api?: AgentBridgeApi } | undefined> };
 }).plugins.plugins["agent-bridge"];
 
-const task = await host?.api?.runTask({
+const scope = host?.api?.forPlugin(this);
+const task = await scope?.runTask({
   prompt: "Create today's schedule note",
   title: "Schedule note",
-  owner: "google-calendar",
   presentation: "on-demand",
   notify: "none",
 });
@@ -176,17 +179,17 @@ Button state is restored only while the plugin is running. It survives a note re
 
 ## External plugin API
 
-Other plugins and scripts can start tasks.
+Other plugins can start tasks.
 
 ```ts
 const host = (this.app as unknown as {
   plugins: { plugins: Record<string, { api?: AgentBridgeApi } | undefined> };
 }).plugins.plugins["agent-bridge"];
 
-const task = await host?.api?.runTask({
+const scope = host?.api?.forPlugin(this);
+const task = await scope?.runTask({
   prompt: "Create today's schedule note",
   title: "Schedule note",
-  owner: "google-calendar",
   presentation: "on-demand",
   notify: "none",
   approval: "auto",
@@ -195,7 +198,8 @@ const task = await host?.api?.runTask({
 });
 ```
 
-- Exposed through both `plugin.api` and `window.agentBridgeApi`
+- `agent-bridge-api.d.ts` is published with each GitHub Release. Use it with `import type`; detect API errors by `name === "AgentBridgeApiError"` and `code`
+- Exposed through `plugin.api`; call `api.forPlugin(this)` to get a scope whose owner is derived from `manifest.id`. `window.agentBridgeApi` is not exposed
 - `presentation: "tab"` (default) opens a tab; `"on-demand"` starts without one
 - `task.focus()` opens the same conversation even without a tab. An `on-demand` task keeps running after its tab closes
 - `task.subscribe()` notifies only `status`, `currentTool`, and `pending` changes, not streaming text
@@ -204,7 +208,8 @@ const task = await host?.api?.runTask({
 - ACP plan updates are not exposed in task state. Background work reported by ACP v2 is shown in the chat and can be cancelled when advertised, but it is not task progress: background tool calls are excluded from `currentTool`, background work does not extend task completion, and task state/results contain no background fields. Use `status` / `currentTool` / `pending` for progress, and manage step-level or background progress in the caller's task note
 - When `status: "error"`, `failureReason` distinguishes the cause: `needs-input` (a question during auto approval), `permission-unavailable` (no `allow_once`), `agent-error`, `connection-lost`, or `unknown`. `completed` and `cancelled` do not include it
 - Read the result with `task.result` and cancel with `task.cancel()`
-- `owner` identifies tasks per caller plugin; `listTasks(owner)` and `cancelTasksByOwner(owner)` manage them
+- `scope.listTasks()`, `scope.getTask()`, `scope.cancelTask()`, and `scope.cancelAll()` only affect tasks owned by the calling plugin's `manifest.id`. An unknown or out-of-scope `cancelTask()` rejects with `not-found`
+- Task requests do not accept `owner`; passing one is rejected with `invalid-request`
 - `notify` controls needs-input notices (`always` / `when-hidden` / `none`, default `when-hidden`). Notices update in place and are dismissed for the current request after opening
 - `terminalNotify` controls completion and failure notices (`always` / `when-hidden` / `none`, default `none`). Notices are shown only for `completed` / `error`, not `cancelled`, and are separate from needs-input notices
 - `approval: "auto"` selects only `allow_once` permissions. It is API-only and cannot be used in note buttons

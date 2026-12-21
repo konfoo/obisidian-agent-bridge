@@ -30,6 +30,7 @@ const required = [
   "LICENSE",
   "NOTICE",
   "THIRD_PARTY_NOTICES.md",
+  "agent-bridge-api.d.ts",
 ];
 for (const file of required) {
   if (!existsSync(file) || statSync(file).size === 0) {

@@ -61,9 +61,12 @@ Agent Bridgeは、他のObsidianプラグインがACP v2タスクを実行し、
 
 ### プラグイン開発者として
 
-- 他のプラグインから `runTask()` でタスクを開始する
+- 他のプラグインから `api.forPlugin(this)` でプラグイン単位のAPIスコープを取得し、`scope.runTask()` でタスクを開始する
+- タスク操作は自プラグインの `manifest.id` に限定される
 - `presentation: "tab"` またはヘッドレスな `"on-demand"` を使う
 - タスク状態を購読し、結果を取得し、チャットをfocusし、中止する
+- 対応するGitHub Releaseから `agent-bridge-api.d.ts` を取得し、タスクAPIの型は `import type` で読み込む
+- APIエラーは型のみのインターフェースです。ランタイムクラスをimportせず、`name === "AgentBridgeApiError"` と `code` で判定する
 - APIエラーは常に英語です
 
 ```ts
@@ -71,10 +74,10 @@ const host = (this.app as unknown as {
   plugins: { plugins: Record<string, { api?: AgentBridgeApi } | undefined> };
 }).plugins.plugins["agent-bridge"];
 
-const task = await host?.api?.runTask({
+const scope = host?.api?.forPlugin(this);
+const task = await scope?.runTask({
   prompt: "Create today's schedule note",
   title: "Schedule note",
-  owner: "google-calendar",
   presentation: "on-demand",
   notify: "none",
 });
@@ -176,17 +179,17 @@ config:
 
 ## 外部プラグインAPI
 
-他のプラグインやスクリプトからタスクを開始できます。
+他のプラグインからタスクを開始できます。
 
 ```ts
 const host = (this.app as unknown as {
   plugins: { plugins: Record<string, { api?: AgentBridgeApi } | undefined> };
 }).plugins.plugins["agent-bridge"];
 
-const task = await host?.api?.runTask({
+const scope = host?.api?.forPlugin(this);
+const task = await scope?.runTask({
   prompt: "今日の予定ノートを作成してください",
   title: "予定ノート",
-  owner: "google-calendar",
   presentation: "on-demand",
   notify: "none",
   approval: "auto",
@@ -195,7 +198,8 @@ const task = await host?.api?.runTask({
 });
 ```
 
-- `plugin.api` と `window.agentBridgeApi` の2経路で公開します
+- `agent-bridge-api.d.ts` は各GitHub Releaseに含まれます。`import type` で型を読み込み、APIエラーは `name === "AgentBridgeApiError"` と `code` で判定します
+- `plugin.api` 経由で公開します。`api.forPlugin(this)` で、ownerを `manifest.id` から決めるAPIスコープを取得します。`window.agentBridgeApi` は公開しません
 - `presentation: "tab"`（既定）はタブを開いて開始し、`"on-demand"` はタブなしで開始します
 - `task.focus()` で、タブがなくても同じ会話を開けます。`on-demand` ではタブを閉じても処理が続きます
 - `task.subscribe()` は `status`、`currentTool`、`pending` の変化だけを通知します。本文のストリーミングでは通知しません
@@ -204,7 +208,8 @@ const task = await host?.api?.runTask({
 - ACPのplan更新はタスク状態に公開されません。ACP v2のバックグラウンド作業はチャットに表示され、対応が宣言されている場合は中止できます。ただしタスクの進捗には含めません。バックグラウンドのツール呼び出しは `currentTool` に含まれず、バックグラウンド作業があってもタスク完了は待たされず、タスク状態や結果にバックグラウンド用のフィールドも追加されません。実行時の進捗は `status` / `currentTool` / `pending` を使い、ステップ単位やバックグラウンドの進捗は呼び出し側のタスクノートなどで管理します
 - `status: "error"` のときは `failureReason` で原因を区別できます。`needs-input`（自動承認中の質問）、`permission-unavailable`（`allow_once` なし）、`agent-error`、`connection-lost`、`unknown` のいずれかです。`completed` / `cancelled` には付きません
 - `task.result` で結果を取得し、`task.cancel()` で中止します
-- `owner` で呼び出し元プラグインごとにタスクを識別し、`listTasks(owner)` と `cancelTasksByOwner(owner)` で管理できます
+- `scope.listTasks()`、`scope.getTask()`、`scope.cancelTask()`、`scope.cancelAll()` は呼び出し元プラグインの `manifest.id` が所有するタスクだけを対象にします。存在しないタスクや他プラグインのタスクへの `cancelTask()` は `not-found` で失敗します
+- タスクリクエストに `owner` は指定できません。指定した場合は `invalid-request` で拒否します
 - `notify` で確認待ち通知を制御できます（`always` / `when-hidden` / `none`、既定は `when-hidden`）。通知はその場で更新され、開いたあとはその確認について再表示されません
 - `terminalNotify` で完了・失敗通知を制御できます（`always` / `when-hidden` / `none`、既定は `none`）。通知は `completed` / `error` のときだけで、`cancelled` では出ません。確認待ち通知とは別の、短時間で消える通知です
 - `approval: "auto"` を指定すると、`allow_once` の許可だけを自動選択してタスクを進めます。API専用で、ノート内ボタンでは指定できません

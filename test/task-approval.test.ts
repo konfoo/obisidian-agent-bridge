@@ -7,7 +7,7 @@ import { AgentTask, autoApprovalFailureReason, TASK_LOCKED_CONFIG, type TaskAppr
 
 const FAKE_AGENT = join(fileURLToPath(new URL(".", import.meta.url)), "fixtures", "fake-agent.mjs");
 
-function createTask(prompt: string, approval: TaskApproval) {
+function createTask(prompt: string, approval?: TaskApproval) {
   let task: AgentTask | undefined;
   const chat = new ChatController({
     cwd: "/tmp",
@@ -25,7 +25,11 @@ function createTask(prompt: string, approval: TaskApproval) {
         { name: "agent-bridge-test", version: "0.0.0" },
       ),
   });
-  task = new AgentTask(`approval-${approval}`, { prompt, approval }, chat);
+  task = new AgentTask(
+    `approval-${approval ?? "default"}`,
+    { prompt, ...(approval !== undefined ? { approval } : {}) },
+    chat,
+  );
   return { chat, task };
 }
 
@@ -86,6 +90,15 @@ describe("task auto approval", () => {
       expect(task.state.failureReason).toBe("needs-input");
       expect(result.error).toContain("asked a question");
       expect(task.state.pending).toBeUndefined();
+    } finally {
+      chat.dispose();
+    }
+  });
+
+  it("defaults to manual approval", () => {
+    const { chat, task } = createTask("permission please");
+    try {
+      expect(task.state.approval).toBe("manual");
     } finally {
       chat.dispose();
     }

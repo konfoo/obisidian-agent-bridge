@@ -1,5 +1,6 @@
 node_modules/
 main.js
+agent-bridge-api.d.ts
 *.map
 .DS_Store
 *.log

@@ -1,5 +1,3 @@
-export const AGENT_BRIDGE_API_VERSION = 1 as const;
-
 export type AgentBridgeTaskConfigValue = string | boolean;
 export type AgentBridgeTaskPresentation = "tab" | "on-demand";
 export type AgentBridgeTaskNotifyMode = "always" | "when-hidden" | "none";
@@ -16,8 +14,6 @@ export interface AgentBridgeTaskRequest {
   prompt: string;
   /** Display name for the task and its chat tab. */
   title?: string;
-  /** Identifier of the calling plugin, used for owner-based cleanup. */
-  owner?: string;
   /** tab (default) opens a chat tab; on-demand starts without a tab. */
   presentation?: AgentBridgeTaskPresentation;
   /** Controls Agent Bridge's waiting notices. Default: when-hidden. */
@@ -73,6 +69,7 @@ export interface AgentBridgeAutoApprovedPermission {
 export interface AgentBridgeTaskState {
   taskId: string;
   title?: string;
+  /** Manifest id of the plugin that started the task, when it has an owner. */
   owner?: string;
   presentation: AgentBridgeTaskPresentation;
   approval: AgentBridgeTaskApproval;
@@ -127,29 +124,42 @@ export interface AgentBridgeApiCapabilities {
   autoApproval: true;
   failureReasons: true;
   terminalNotifications: true;
+  pluginScopedTasks: true;
 }
 
-export interface AgentBridgeApi {
-  readonly version: typeof AGENT_BRIDGE_API_VERSION;
+/** Identifies the plugin that owns tasks started through an API scope. */
+export interface AgentBridgePluginIdentity {
+  readonly manifest: {
+    /** Plugin manifest id, also used as the task owner. */
+    readonly id: string;
+  };
+}
+
+/** Task operations restricted to one plugin's manifest id. */
+export interface AgentBridgeScopedApi {
+  readonly version: 1;
   readonly capabilities: AgentBridgeApiCapabilities;
   runTask(request: AgentBridgeTaskRequest): Promise<AgentBridgeTaskHandle>;
   getTask(taskId: string): AgentBridgeTaskHandle | undefined;
-  listTasks(owner?: string): AgentBridgeTaskHandle[];
+  listTasks(): AgentBridgeTaskHandle[];
   cancelTask(taskId: string): Promise<void>;
-  cancelTasksByOwner(owner: string): Promise<void>;
+  cancelAll(): Promise<void>;
+}
+
+/** Root API; obtain plugin-scoped task operations with forPlugin(). */
+export interface AgentBridgeApi {
+  readonly version: 1;
+  readonly capabilities: AgentBridgeApiCapabilities;
+  forPlugin(plugin: AgentBridgePluginIdentity): AgentBridgeScopedApi;
 }
 
 export type AgentBridgeApiErrorCode =
   | "unavailable"
   | "invalid-request"
+  | "not-found"
   | "failed";
 
-export class AgentBridgeApiError extends Error {
-  constructor(
-    readonly code: AgentBridgeApiErrorCode,
-    message: string,
-  ) {
-    super(message);
-    this.name = "AgentBridgeApiError";
-  }
+export interface AgentBridgeApiError extends Error {
+  readonly name: "AgentBridgeApiError";
+  readonly code: AgentBridgeApiErrorCode;
 }
