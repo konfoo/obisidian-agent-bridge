@@ -85,4 +85,10 @@ describe("API type definition release delivery", () => {
     const workflow = readFileSync(workflowPath, "utf8");
     expect(workflow).toMatch(/^\s*agent-bridge-api\.d\.ts\s*$/m);
   });
+
+  it("triggers releases for version tags without a v prefix", () => {
+    const workflow = readFileSync(workflowPath, "utf8");
+    expect(workflow).not.toMatch(/^\s*-\s*["']?v\*["']?\s*$/m);
+    expect(workflow).toMatch(/^\s*-\s*["']?\[0-9\]\*\.\[0-9\]\*\.\[0-9\]\*["']?\s*$/m);
+  });
 });
