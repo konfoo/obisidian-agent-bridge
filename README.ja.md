@@ -1,7 +1,7 @@
 # Agent Bridge
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.0.0--beta.2-orange.svg)](https://github.com/konfoo/obisidian-agent-bridge/releases)
+[![Version](https://img.shields.io/badge/version-1.0.0--beta.2-orange.svg)](https://github.com/konfoo/obsidian-agent-bridge/releases)
 [![Obsidian](https://img.shields.io/badge/Obsidian-1.15%2B-purple.svg)](https://obsidian.md)
 [![ACP](https://img.shields.io/badge/ACP-v2-green.svg)](https://agentclientprotocol.com)
 [![Desktop](https://img.shields.io/badge/platform-desktop-lightgrey.svg)](https://obsidian.md)
